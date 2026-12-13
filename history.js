@@ -2,6 +2,7 @@
 (function () {
   let historyOpen = false;
   let allHistoryData = null;
+  let historyRequestSequence = 0;
   const originalRenderTxTable = window.renderTxTable;
 
   function listFor(data, view) {
@@ -86,18 +87,29 @@
     document.body.classList.add('history-lock');
 
     const tbody = document.getElementById('allHistoryBody');
-    if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="muted">Memuat seluruh riwayat...</td></tr>';
+    const sequence = ++historyRequestSequence;
+    if (allHistoryData) {
+      updateModalFilter('semua');
+    } else if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">Memuat seluruh riwayat...</td></tr>';
+    }
 
     try {
-      allHistoryData = await apiGet('getTransparencyDashboard');
+      const freshData = await apiGet('getTransparencyDashboard');
+      if (sequence !== historyRequestSequence || !historyOpen) return;
+      allHistoryData = freshData;
       updateModalFilter('semua');
     } catch (error) {
-      if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="muted">' + escapeHtml(error.message) + '</td></tr>';
+      if (sequence !== historyRequestSequence || !historyOpen) return;
+      if (!allHistoryData && tbody) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">' + escapeHtml(error.message) + '</td></tr>';
+      }
     }
   }
 
   function closeHistory() {
     historyOpen = false;
+    historyRequestSequence++;
     const modal = document.getElementById('historyModal');
     if (!modal) return;
     modal.classList.remove('show');

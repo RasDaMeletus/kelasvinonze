@@ -1,9 +1,8 @@
 /*
  * Kas Kelas 12.5 — helper bersama untuk halaman Admin & Transparansi.
- * (index.html/app.js portal siswa punya salinan sendiri, sengaja tidak
- * diubah supaya yang sudah jalan tidak ikut berisiko.)
  */
 const API_BASE = '/api/gas';
+const API_TIMEOUT_MS = 60000;
 
 function rupiah(value) {
   const number = Number(value) || 0;
@@ -20,6 +19,40 @@ function escapeHtml(value) {
     .replace(/'/g, '&#039;');
 }
 
+function createRequestId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return 'req-' + Date.now().toString(36) + '-' +
+    Math.random().toString(36).slice(2) + '-' +
+    Math.random().toString(36).slice(2);
+}
+
+async function fetchWithTimeout(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(function() { controller.abort(); }, API_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      const timeoutError = new Error(
+        'Server terlalu lama merespons. Data mungkin sudah tersimpan; jangan buat transaksi baru. Tekan tombol simpan yang sama untuk memeriksa tanpa menduplikat.'
+      );
+      timeoutError.code = 'TIMEOUT';
+      timeoutError.outcomeUnknown = true;
+      throw timeoutError;
+    }
+    const networkError = new Error(
+      'Koneksi ke server gagal. Data mungkin sudah tersimpan; tekan tombol simpan yang sama untuk memeriksa tanpa menduplikat.'
+    );
+    networkError.code = 'NETWORK_ERROR';
+    networkError.outcomeUnknown = true;
+    throw networkError;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function apiGet(action, params = {}) {
   const url = new URL(API_BASE, window.location.origin);
   url.searchParams.set('action', action);
@@ -27,7 +60,7 @@ async function apiGet(action, params = {}) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   });
 
-  const response = await fetch(url.toString(), {
+  const response = await fetchWithTimeout(url.toString(), {
     method: 'GET',
     cache: 'no-store',
     headers: { Accept: 'application/json' }
@@ -36,7 +69,7 @@ async function apiGet(action, params = {}) {
 }
 
 async function apiPost(action, payload = {}) {
-  const response = await fetch(API_BASE, {
+  const response = await fetchWithTimeout(API_BASE, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -50,10 +83,18 @@ async function unwrapGasResponse(response) {
   try {
     payload = await response.json();
   } catch (_) {
-    throw new Error('Server mengembalikan response yang bukan JSON.');
+    const error = new Error(
+      'Server mengembalikan response yang bukan JSON. Jika ini terjadi saat menyimpan, tekan tombol yang sama untuk memeriksa tanpa menduplikat.'
+    );
+    error.code = 'BAD_RESPONSE';
+    error.outcomeUnknown = response.status >= 500;
+    throw error;
   }
   if (!response.ok || !payload || payload.success !== true) {
-    throw new Error((payload && payload.error) || `Request gagal (${response.status}).`);
+    const error = new Error((payload && payload.error) || `Request gagal (${response.status}).`);
+    error.code = payload && payload.code;
+    error.outcomeUnknown = !!(payload && payload.outcomeUnknown);
+    throw error;
   }
   return payload.data;
 }

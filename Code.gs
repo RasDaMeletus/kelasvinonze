@@ -1,47 +1,1156 @@
 /*
  * KAS KELAS 12.5 — Google Apps Script Web App (JSON API)
- * Admin history is stored independently from Sheet1/layout.
+ *
+ * Data-integrity rules:
+ * - Sheet "Pembayaran" is the source of truth for payments. "History Admin"
+ *   is only a mirror and is never used for totals or the admin dashboard.
+ * - Every browser submit carries a requestId. Repeating the same requestId
+ *   returns the original result instead of appending another row.
+ * - All writes (and multi-sheet reads) run under LockService, so two admins
+ *   or a double-click cannot interleave appends.
+ * - No dashboard/transparency cache: a stale cache made fresh rows look
+ *   missing and could be repopulated by a request that started before a
+ *   write finished.
+ *
+ * Required one-time setup before deploying this version:
+ * Apps Script editor > Project Settings > Script Properties > add
+ * ADMIN_PIN with a NEW PIN. Do not put the PIN in this file or in GitHub;
+ * the old PIN was committed to a public repository and must be rotated.
  */
 
-const SHEET_SISWA='Siswa';
-const SHEET_PEMBAYARAN='Pembayaran';
-const SHEET_PENGELUARAN='Pengeluaran';
-const SHEET_PENGATURAN='Pengaturan';
-const SHEET_HISTORY_ADMIN='History Admin';
-const ADMIN_PIN='125125';
+const SHEET_SISWA = 'Siswa';
+const SHEET_PEMBAYARAN = 'Pembayaran';
+const SHEET_PENGELUARAN = 'Pengeluaran';
+const SHEET_PENGATURAN = 'Pengaturan';
+const SHEET_HISTORY_ADMIN = 'History Admin';
+const TIME_ZONE = 'Asia/Jakarta';
 
-const DEFAULT_STUDENTS=['Alisa Vernanda Pramesti','Annisa Rizki Sakinah','Aqila Misk Maulida','Arba Maulanal Kirom','Asyfa Hesti Azahra','Aydin Tsany Ramada','Azareel Yanna Direndra','Danendra Farraz Afandi','Davina Almira','Devan Ahmad Rahmadi','Farras Syafiq Azri Mahardika','Farrel Andhika Ferdian','Gayatri Putri Cahyani','Hadyan Aulia Akbar','Hafiz Habiburrahman','Kamilah Khanza Kurniaputri','Kayyisah Adhwa Rashanah','Keisya Ananda','Khalisa Kirani','Luqiya Ramizah Alya','Muhammad Yusuf Rasyadan','Nafeeza Aulia Prihartono','Najla Aqmarina Wardoyo','Palguna Satriya Abyasa','Rafindra Fabian Araya','Rahmania Najma Fadhilah','Razha Khazan Al Mahendra','Rihana Putri Yasmin','Rizki Ferdiansyah','Shabirah Zahrah','Suhaila Saliha','Syafira Apriliani','Valya Devina Anshari','Yasmin Nur Shabrina','Yuuki Aisyah Al Arifi','Zarra Alifa Kinanti'];
-const ALLOWED_GET_ACTIONS=['getStudentList','getStudentStatus','getTransparencyData','getTransparencyDashboard'];
-const ALLOWED_POST_ACTIONS=['login','getAdminDashboard','addPayment','addExpense','updateSettings','addStudent'];
+const DEFAULT_STUDENTS = [
+  'Alisa Vernanda Pramesti', 'Annisa Rizki Sakinah', 'Aqila Misk Maulida',
+  'Arba Maulanal Kirom', 'Asyfa Hesti Azahra', 'Aydin Tsany Ramada',
+  'Azareel Yanna Direndra', 'Danendra Farraz Afandi', 'Davina Almira',
+  'Devan Ahmad Rahmadi', 'Farras Syafiq Azri Mahardika',
+  'Farrel Andhika Ferdian', 'Gayatri Putri Cahyani', 'Hadyan Aulia Akbar',
+  'Hafiz Habiburrahman', 'Kamilah Khanza Kurniaputri',
+  'Kayyisah Adhwa Rashanah', 'Keisya Ananda', 'Khalisa Kirani',
+  'Luqiya Ramizah Alya', 'Muhammad Yusuf Rasyadan',
+  'Nafeeza Aulia Prihartono', 'Najla Aqmarina Wardoyo',
+  'Palguna Satriya Abyasa', 'Rafindra Fabian Araya',
+  'Rahmania Najma Fadhilah', 'Razha Khazan Al Mahendra',
+  'Rihana Putri Yasmin', 'Rizki Ferdiansyah', 'Shabirah Zahrah',
+  'Suhaila Saliha', 'Syafira Apriliani', 'Valya Devina Anshari',
+  'Yasmin Nur Shabrina', 'Yuuki Aisyah Al Arifi', 'Zarra Alifa Kinanti'
+];
 
-function doGet(e){try{const action=e&&e.parameter&&e.parameter.action;if(!action)return jsonResponse({success:false,error:'Parameter action wajib diisi.'});if(ALLOWED_GET_ACTIONS.indexOf(action)===-1)return jsonResponse({success:false,error:'Action tidak dikenali: '+action});let data;switch(action){case'getStudentList':data=getStudentList();break;case'getStudentStatus':data=getStudentStatus(e.parameter.nama);break;case'getTransparencyData':data=getTransparencyData();break;case'getTransparencyDashboard':data=getTransparencyDashboard();break;}return jsonResponse({success:true,data:data});}catch(err){return jsonResponse({success:false,error:err.message});}}
-function doPost(e){try{if(!e||!e.postData||!e.postData.contents)return jsonResponse({success:false,error:'Body request kosong.'});const body=JSON.parse(e.postData.contents);const action=body.action;if(ALLOWED_POST_ACTIONS.indexOf(action)===-1)return jsonResponse({success:false,error:'Action tidak dikenali: '+action});let data;switch(action){case'login':case'getAdminDashboard':data=getAdminDashboard(body.pin);break;case'addPayment':data={message:addPayment(body.pin,body.nama,body.tanggal,body.jumlah,body.keterangan)};break;case'addExpense':data={message:addExpense(body.pin,body.tanggal,body.deskripsi,body.jumlah)};break;case'updateSettings':data={message:updateSettings(body.pin,body.tanggalMulai,body.iuranMingguan,body.saldoAwal)};break;case'addStudent':data={message:addStudent(body.pin,body.nama)};break;}return jsonResponse({success:true,data:data});}catch(err){return jsonResponse({success:false,error:err.message});}}
-function jsonResponse(obj){return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);}
-function getSS(){return SpreadsheetApp.getActiveSpreadsheet();}
+const ALLOWED_GET_ACTIONS = [
+  'getStudentList', 'getStudentStatus', 'getTransparencyData',
+  'getTransparencyDashboard'
+];
+const ALLOWED_POST_ACTIONS = [
+  'login', 'getAdminDashboard', 'addPayment', 'addExpense',
+  'updateSettings', 'addStudent', 'auditData'
+];
 
-function setupSheets(){const ss=getSS();let sh=ss.getSheetByName(SHEET_SISWA);if(!sh)sh=ss.insertSheet(SHEET_SISWA);if(sh.getLastRow()===0){sh.getRange(1,1,1,2).setValues([['No','Nama']]).setFontWeight('bold');sh.getRange(2,1,DEFAULT_STUDENTS.length,2).setValues(DEFAULT_STUDENTS.map((name,i)=>[i+1,name]));sh.setColumnWidths(1,1,50);sh.setColumnWidths(2,1,250);}sh=ss.getSheetByName(SHEET_PEMBAYARAN);if(!sh)sh=ss.insertSheet(SHEET_PEMBAYARAN);if(sh.getLastRow()===0)sh.getRange(1,1,1,5).setValues([['Timestamp','Nama','Tanggal Bayar','Jumlah (Rp)','Keterangan']]).setFontWeight('bold');sh=ss.getSheetByName(SHEET_PENGELUARAN);if(!sh)sh=ss.insertSheet(SHEET_PENGELUARAN);if(sh.getLastRow()===0)sh.getRange(1,1,1,4).setValues([['Timestamp','Tanggal','Deskripsi','Jumlah (Rp)']]).setFontWeight('bold');sh=ss.getSheetByName(SHEET_PENGATURAN);if(!sh)sh=ss.insertSheet(SHEET_PENGATURAN);if(sh.getLastRow()===0){sh.getRange(1,1,5,2).setValues([['Key','Value'],['NamaKelas','Kas Kelas 12.5'],['TanggalMulai',formatISO(new Date())],['IuranMingguan',5000],['SaldoAwal',0]]);sh.getRange(1,1,1,2).setFontWeight('bold');}ensureHistorySheet();SpreadsheetApp.flush();return'Setup selesai.';}
-function ensureHistorySheet(){const ss=getSS();let sh=ss.getSheetByName(SHEET_HISTORY_ADMIN);if(!sh)sh=ss.insertSheet(SHEET_HISTORY_ADMIN);if(sh.getLastRow()===0)sh.getRange(1,1,1,6).setValues([['Timestamp','Tanggal','Nama','Jumlah (Rp)','Keterangan','Status']]).setFontWeight('bold');return sh;}
-function backfillAdminHistory(){const history=ensureHistorySheet();if(history.getLastRow()>1)return'History sudah memiliki data.';const paymentSh=getSS().getSheetByName(SHEET_PEMBAYARAN);if(!paymentSh||paymentSh.getLastRow()<2)return'Tidak ada pembayaran lama untuk dipindahkan.';const rows=paymentSh.getDataRange().getValues().slice(1).filter(r=>r[1]&&r[3]);if(!rows.length)return'Tidak ada pembayaran lama untuk dipindahkan.';const output=rows.map(r=>[r[0]||new Date(),r[2]||new Date(),r[1],Number(r[3])||0,r[4]||'','Berhasil']);history.getRange(history.getLastRow()+1,1,output.length,6).setValues(output);return'History lama dipindahkan: '+output.length+' transaksi.';}
+function doGet(e) {
+  try {
+    const action = e && e.parameter && e.parameter.action;
+    if (!action) throw apiError_('Parameter action wajib diisi.', 'BAD_REQUEST');
+    if (ALLOWED_GET_ACTIONS.indexOf(action) === -1) {
+      throw apiError_('Action tidak dikenali: ' + action, 'BAD_REQUEST');
+    }
 
-function formatISO(date){return Utilities.formatDate(new Date(date),Session.getScriptTimeZone()||'Asia/Jakarta','yyyy-MM-dd');}
-function formatTanggalID(date){const bulan=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];const d=new Date(date);return d.getDate()+' '+bulan[d.getMonth()]+' '+d.getFullYear();}
-function getSetting(key){const sh=getSS().getSheetByName(SHEET_PENGATURAN);const data=sh.getDataRange().getValues();for(let i=1;i<data.length;i++)if(data[i][0]===key)return data[i][1];return null;}
-function setSetting(key,value){const sh=getSS().getSheetByName(SHEET_PENGATURAN);const data=sh.getDataRange().getValues();for(let i=1;i<data.length;i++)if(data[i][0]===key){sh.getRange(i+1,2).setValue(value);return true;}sh.appendRow([key,value]);return true;}
-function getWeeksElapsed(){const startDate=new Date(getSetting('TanggalMulai'));const today=new Date();if(today<startDate)return 0;return Math.floor((today-startDate)/(7*24*60*60*1000))+1;}
-function checkAdminPin(pin){return String(pin)===String(ADMIN_PIN);}
-function getStudentList(){const sh=getSS().getSheetByName(SHEET_SISWA);const data=sh.getDataRange().getValues();const names=[];for(let i=1;i<data.length;i++)if(data[i][1])names.push(data[i][1]);return names;}
-function getStudentStatus(nama){if(!nama)throw new Error('Nama wajib diisi.');const weeklyFee=Number(getSetting('IuranMingguan'));const weeksElapsed=getWeeksElapsed();const totalDue=weeksElapsed*weeklyFee;const data=getSS().getSheetByName(SHEET_PEMBAYARAN).getDataRange().getValues();let totalPaid=0;const history=[];for(let i=1;i<data.length;i++)if(data[i][1]===nama){const jumlah=Number(data[i][3])||0;totalPaid+=jumlah;history.push({tanggal:formatTanggalID(data[i][2]),tanggalRaw:new Date(data[i][2]).getTime(),jumlah:jumlah,keterangan:data[i][4]||''});}history.sort((a,b)=>b.tanggalRaw-a.tanggalRaw);const kurang=totalDue-totalPaid;return{nama,weeklyFee,weeksElapsed,totalDue,totalPaid,kurang,lunas:kurang<=0,history};}
-function getStudentStatuses(){const weeklyFee=Number(getSetting('IuranMingguan'))||0;const weeksElapsed=getWeeksElapsed();const totalDuePerStudent=weeksElapsed*weeklyFee;const students=getStudentList();const payRows=getSS().getSheetByName(SHEET_PEMBAYARAN).getDataRange().getValues();const paidByName={};for(let i=1;i<payRows.length;i++){const nama=payRows[i][1];const jumlah=Number(payRows[i][3])||0;paidByName[nama]=(paidByName[nama]||0)+jumlah;}return students.map(nama=>{const totalPaid=paidByName[nama]||0;const kurang=totalDuePerStudent-totalPaid;return{nama,totalPaid,totalDue:totalDuePerStudent,kurang,lunas:kurang<=0};});}
+    let data;
+    switch (action) {
+      case 'getStudentList':
+        data = getStudentList();
+        break;
+      case 'getStudentStatus':
+        data = getStudentStatus(e.parameter.nama);
+        break;
+      case 'getTransparencyData':
+        data = getTransparencyData();
+        break;
+      case 'getTransparencyDashboard':
+        data = getTransparencyDashboard();
+        break;
+    }
+    return jsonResponse_({ success: true, data: data });
+  } catch (err) {
+    return jsonResponse_({
+      success: false,
+      error: err && err.message ? err.message : String(err),
+      code: err && err.code ? err.code : 'SERVER_ERROR'
+    });
+  }
+}
 
-function getAdminHistory(limit){const sh=ensureHistorySheet();const rows=sh.getDataRange().getValues();const history=[];for(let i=1;i<rows.length;i++){if(!rows[i][2])continue;history.push({timestampRaw:rows[i][0]?new Date(rows[i][0]).getTime():0,tanggal:formatTanggalID(rows[i][1]),nama:rows[i][2],jumlah:Number(rows[i][3])||0,keterangan:rows[i][4]||'',status:rows[i][5]||'Berhasil'});}history.sort((a,b)=>b.timestampRaw-a.timestampRaw);return history.slice(0,limit||15);}
-function getAdminDashboard(pin){if(!checkAdminPin(pin))throw new Error('PIN salah.');ensureHistorySheet();const weeklyFee=Number(getSetting('IuranMingguan'));const weeksElapsed=getWeeksElapsed();const studentStatus=getStudentStatuses();const totalTerkumpul=studentStatus.reduce((a,s)=>a+s.totalPaid,0);const expRows=getSS().getSheetByName(SHEET_PENGELUARAN).getDataRange().getValues();let totalPengeluaran=0;const recentExpenses=[];for(let i=1;i<expRows.length;i++){const jumlah=Number(expRows[i][3])||0;totalPengeluaran+=jumlah;recentExpenses.push({tanggal:formatTanggalID(expRows[i][1]),deskripsi:expRows[i][2],jumlah});}recentExpenses.reverse();const saldoAwal=Number(getSetting('SaldoAwal'))||0;const saldoSaatIni=saldoAwal+totalTerkumpul-totalPengeluaran;return{namaKelas:getSetting('NamaKelas'),weeklyFee,weeksElapsed,tanggalMulai:formatTanggalID(getSetting('TanggalMulai')),tanggalMulaiISO:formatISO(new Date(getSetting('TanggalMulai'))),saldoAwal,saldoSaatIni,totalTerkumpul,totalPengeluaran,jumlahLunas:studentStatus.filter(s=>s.lunas).length,jumlahBelumLunas:studentStatus.filter(s=>!s.lunas).length,students:studentStatus,recentPayments:getAdminHistory(15),recentExpenses:recentExpenses.slice(0,15)};}
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      throw apiError_('Body request kosong.', 'BAD_REQUEST');
+    }
+    const body = JSON.parse(e.postData.contents);
+    const action = body && body.action;
+    if (ALLOWED_POST_ACTIONS.indexOf(action) === -1) {
+      throw apiError_('Action tidak dikenali: ' + action, 'BAD_REQUEST');
+    }
 
-function addPayment(pin,nama,tanggalBayar,jumlah,keterangan){if(!checkAdminPin(pin))throw new Error('PIN salah.');if(!nama||!jumlah)throw new Error('Nama dan jumlah wajib diisi.');const amount=Number(jumlah);if(!isFinite(amount)||amount<=0)throw new Error('Jumlah pembayaran harus lebih dari 0.');const ss=getSS();const sh=ss.getSheetByName(SHEET_PEMBAYARAN);if(!sh)throw new Error('Sheet Pembayaran belum tersedia.');const now=new Date();const paymentDate=tanggalBayar?new Date(tanggalBayar+'T00:00:00'):new Date();sh.appendRow([now,nama,paymentDate,amount,keterangan||'']);const history=ensureHistorySheet();history.appendRow([now,paymentDate,nama,amount,keterangan||'','Berhasil']);SpreadsheetApp.flush();invalidateTransparencyCache();return'Pembayaran '+nama+' berhasil dicatat.';}
-function addExpense(pin,tanggal,deskripsi,jumlah){if(!checkAdminPin(pin))throw new Error('PIN salah.');if(!deskripsi||!jumlah)throw new Error('Deskripsi dan jumlah wajib diisi.');const amount=Number(jumlah);if(!isFinite(amount)||amount<=0)throw new Error('Jumlah pengeluaran harus lebih dari 0.');const sh=getSS().getSheetByName(SHEET_PENGELUARAN);sh.appendRow([new Date(),tanggal?new Date(tanggal+'T00:00:00'):new Date(),deskripsi,amount]);invalidateTransparencyCache();return'Pengeluaran berhasil dicatat.';}
-function updateSettings(pin,tanggalMulai,iuranMingguan,saldoAwal){if(!checkAdminPin(pin))throw new Error('PIN salah.');if(tanggalMulai)setSetting('TanggalMulai',tanggalMulai);if(iuranMingguan)setSetting('IuranMingguan',Number(iuranMingguan));if(saldoAwal!==null&&saldoAwal!==undefined&&saldoAwal!=='')setSetting('SaldoAwal',Number(saldoAwal));invalidateTransparencyCache();return'Pengaturan disimpan.';}
-function addStudent(pin,nama){if(!checkAdminPin(pin))throw new Error('PIN salah.');nama=String(nama||'').trim();if(!nama)throw new Error('Nama wajib diisi.');const sh=getSS().getSheetByName(SHEET_SISWA);const data=sh.getDataRange().getValues();for(let i=1;i<data.length;i++)if(String(data[i][1]).trim().toLowerCase()===nama.toLowerCase())throw new Error('Nama siswa sudah ada.');sh.appendRow([Math.max(1,sh.getLastRow()),nama]);SpreadsheetApp.flush();invalidateTransparencyCache();return nama+' berhasil ditambahkan.';}
+    let data;
+    switch (action) {
+      case 'login':
+      case 'getAdminDashboard':
+        data = getAdminDashboard(body.pin);
+        break;
+      case 'addPayment':
+        data = addPayment(body);
+        break;
+      case 'addExpense':
+        data = addExpense(body);
+        break;
+      case 'updateSettings':
+        data = updateSettings(body);
+        break;
+      case 'addStudent':
+        data = addStudent(body);
+        break;
+      case 'auditData':
+        data = auditData(body.pin);
+        break;
+    }
+    return jsonResponse_({ success: true, data: data });
+  } catch (err) {
+    return jsonResponse_({
+      success: false,
+      error: err && err.message ? err.message : String(err),
+      code: err && err.code ? err.code : 'SERVER_ERROR'
+    });
+  }
+}
 
-const TRANSPARENCY_CACHE_KEY='transparansi_data_v1';const TRANSPARENCY_CACHE_SECONDS=120;
-function invalidateTransparencyCache(){try{CacheService.getScriptCache().remove(TRANSPARENCY_CACHE_KEY);}catch(err){console.error('invalidateTransparencyCache:',err);}}
-function getTransparencyData(){const cache=CacheService.getScriptCache();const cached=cache.get(TRANSPARENCY_CACHE_KEY);if(cached)return JSON.parse(cached);const settingRows=getSS().getSheetByName(SHEET_PENGATURAN).getDataRange().getValues();const settings={};for(let i=1;i<settingRows.length;i++)settings[settingRows[i][0]]=settingRows[i][1];const saldoAwal=Number(settings['SaldoAwal'])||0;const payRows=getSS().getSheetByName(SHEET_PEMBAYARAN).getDataRange().getValues();const expRows=getSS().getSheetByName(SHEET_PENGELUARAN).getDataRange().getValues();const transactions=[];for(let i=1;i<payRows.length;i++)if(payRows[i][2])transactions.push({tanggalRaw:new Date(payRows[i][2]),jenis:'masuk',deskripsi:'Iuran kas — '+payRows[i][1],jumlah:Number(payRows[i][3])||0});for(let i=1;i<expRows.length;i++)if(expRows[i][1])transactions.push({tanggalRaw:new Date(expRows[i][1]),jenis:'keluar',deskripsi:expRows[i][2],jumlah:Number(expRows[i][3])||0});transactions.sort((a,b)=>a.tanggalRaw-b.tanggalRaw);let saldo=saldoAwal;const totalTransactions=transactions.map(t=>{saldo+=(t.jenis==='masuk'?t.jumlah:-t.jumlah);return{tanggal:formatTanggalID(t.tanggalRaw),tanggalRaw:t.tanggalRaw.getTime(),jenis:t.jenis,deskripsi:t.deskripsi,jumlah:t.jumlah,saldo};}).reverse();const totalPemasukan=transactions.filter(t=>t.jenis==='masuk').reduce((a,t)=>a+t.jumlah,0);const totalPengeluaran=transactions.filter(t=>t.jenis==='keluar').reduce((a,t)=>a+t.jumlah,0);const result={namaKelas:settings['NamaKelas'],saldoAwal,saldoAkhir:saldo,totalPemasukan,totalPengeluaran,transactions:totalTransactions,pemasukanHistory:totalTransactions.filter(t=>t.jenis==='masuk'),pengeluaranHistory:totalTransactions.filter(t=>t.jenis==='keluar')};try{cache.put(TRANSPARENCY_CACHE_KEY,JSON.stringify(result),TRANSPARENCY_CACHE_SECONDS);}catch(err){console.error('cache.put transparansi:',err);}return result;}
-function getTransparencyDashboard(){const data=getTransparencyData();const weeksElapsed=getWeeksElapsed();const statuses=getStudentStatuses();const lunas=statuses.filter(s=>s.lunas).length;const belumLunas=statuses.filter(s=>!s.lunas).length;const chronological=data.transactions.slice().reverse();const daily={};const order=[];chronological.forEach(t=>{if(!daily[t.tanggal]){daily[t.tanggal]={in:0,out:0,saldo:t.saldo};order.push(t.tanggal);}const d=daily[t.tanggal];if(t.jenis==='masuk')d.in+=t.jumlah;else d.out+=t.jumlah;d.saldo=t.saldo;});const recentDays=order.slice(-14);return{saldo:data.saldoAkhir,totalMasuk:data.totalPemasukan,totalKeluar:data.totalPengeluaran,mingguBerjalan:weeksElapsed,lunas,belumLunas,labels:recentDays,balance:recentDays.map(k=>daily[k].saldo),income:recentDays.map(k=>daily[k].in),expense:recentDays.map(k=>daily[k].out),transactions:data.transactions,pemasukanHistory:data.pemasukanHistory,pengeluaranHistory:data.pengeluaranHistory};}
+function jsonResponse_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function apiError_(message, code) {
+  const err = new Error(message);
+  err.code = code || 'SERVER_ERROR';
+  return err;
+}
+
+function getSS_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw apiError_('Spreadsheet aktif tidak ditemukan.', 'CONFIG_ERROR');
+  return ss;
+}
+
+function getSheet_(name, required) {
+  const sheet = getSS_().getSheetByName(name);
+  if (!sheet && required) {
+    throw apiError_('Sheet "' + name + '" belum tersedia.', 'CONFIG_ERROR');
+  }
+  return sheet;
+}
+
+function withScriptLock_(fn, timeoutMs) {
+  const lock = LockService.getScriptLock();
+  const acquired = lock.tryLock(timeoutMs || 30000);
+  if (!acquired) {
+    throw apiError_(
+      'Sistem sedang menyimpan data lain. Tunggu beberapa detik lalu coba lagi dengan tombol yang sama.',
+      'BUSY'
+    );
+  }
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function checkAdminPin_(pin) {
+  const configuredPin = PropertiesService.getScriptProperties().getProperty('ADMIN_PIN');
+  if (!configuredPin) {
+    throw apiError_(
+      'ADMIN_PIN belum diatur di Script Properties. Atur PIN baru sebelum memakai panel admin.',
+      'CONFIG_ERROR'
+    );
+  }
+  return String(pin == null ? '' : pin) === String(configuredPin);
+}
+
+function requireAdmin_(pin) {
+  if (!checkAdminPin_(pin)) throw apiError_('PIN salah.', 'UNAUTHORIZED');
+}
+
+function normalizeName_(value) {
+  return String(value == null ? '' : value)
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function cleanText_(value, maxLength) {
+  return String(value == null ? '' : value)
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, maxLength || 200);
+}
+
+function parseAmount_(value, fieldName) {
+  let amount;
+  if (typeof value === 'number') {
+    amount = value;
+  } else {
+    let text = String(value == null ? '' : value).trim().replace(/^rp\s*/i, '');
+    // Accept Indonesian formatting such as 5.000 or 5.000,00 without
+    // silently turning "5.000" into 5.
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(text)) {
+      text = text.replace(/\./g, '').replace(',', '.');
+    } else {
+      text = text.replace(/\s/g, '').replace(',', '.');
+    }
+    amount = Number(text);
+  }
+
+  if (!isFinite(amount) || amount <= 0) {
+    throw apiError_((fieldName || 'Jumlah') + ' harus lebih dari 0.', 'VALIDATION_ERROR');
+  }
+  if (Math.round(amount) !== amount) {
+    throw apiError_((fieldName || 'Jumlah') + ' harus berupa rupiah bulat.', 'VALIDATION_ERROR');
+  }
+  if (amount > 1000000000) {
+    throw apiError_((fieldName || 'Jumlah') + ' terlalu besar.', 'VALIDATION_ERROR');
+  }
+  return amount;
+}
+
+function amountOrZero_(value) {
+  const amount = Number(value);
+  return isFinite(amount) ? amount : 0;
+}
+
+function parseDateInput_(value, fieldName) {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    throw apiError_((fieldName || 'Tanggal') + ' harus berformat YYYY-MM-DD.', 'VALIDATION_ERROR');
+  }
+  const parsed = Utilities.parseDate(text, TIME_ZONE, 'yyyy-MM-dd');
+  if (!parsed || formatISO_(parsed) !== text) {
+    throw apiError_((fieldName || 'Tanggal') + ' tidak valid.', 'VALIDATION_ERROR');
+  }
+  // Noon in Jakarta prevents a timezone conversion from moving the
+  // transaction to the previous/next calendar day.
+  return new Date(parsed.getTime() + 12 * 60 * 60 * 1000);
+}
+
+function dateValue_(value) {
+  if (value instanceof Date) {
+    return isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === 'number' && isFinite(value)) {
+    const fromNumber = new Date(value);
+    return isNaN(fromNumber.getTime()) ? null : fromNumber;
+  }
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    try {
+      return parseDateInput_(text, 'Tanggal');
+    } catch (err) {
+      return null;
+    }
+  }
+  const parsed = new Date(text);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatISO_(date) {
+  const valid = dateValue_(date);
+  if (!valid) return '';
+  return Utilities.formatDate(valid, TIME_ZONE, 'yyyy-MM-dd');
+}
+
+function formatTanggalID_(date) {
+  const valid = dateValue_(date);
+  if (!valid) return 'Tanggal tidak valid';
+  const bulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const parts = Utilities.formatDate(valid, TIME_ZONE, 'd M yyyy').split(' ');
+  return parts[0] + ' ' + bulan[Number(parts[1]) - 1] + ' ' + parts[2];
+}
+
+function requestId_(value) {
+  const id = String(value == null ? '' : value).trim();
+  if (!id) return Utilities.getUuid();
+  if (!/^[A-Za-z0-9._:-]{8,100}$/.test(id)) {
+    throw apiError_('Request ID tidak valid.', 'VALIDATION_ERROR');
+  }
+  return id;
+}
+
+function sheetValues_(sheet) {
+  if (!sheet || sheet.getLastRow() === 0 || sheet.getLastColumn() === 0) return [];
+  return sheet.getDataRange().getValues();
+}
+
+function ensureHeader_(sheet, headers) {
+  if (!sheet) return;
+  const current = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  const next = current.slice();
+  let changed = false;
+  headers.forEach(function(header, index) {
+    if (!String(next[index] == null ? '' : next[index]).trim()) {
+      next[index] = header;
+      changed = true;
+    }
+  });
+  if (changed) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([next]).setFontWeight('bold');
+  }
+}
+
+function ensureSheet_(name, headers) {
+  const ss = getSS_();
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) sheet = ss.insertSheet(name);
+  ensureHeader_(sheet, headers);
+  return sheet;
+}
+
+function ensureSchema_() {
+  const siswa = ensureSheet_(SHEET_SISWA, ['No', 'Nama']);
+  if (siswa.getLastRow() <= 1 && getStudentListFromSheet_(siswa).length === 0) {
+    siswa.getRange(2, 1, DEFAULT_STUDENTS.length, 2)
+      .setValues(DEFAULT_STUDENTS.map(function(name, index) { return [index + 1, name]; }));
+    siswa.setColumnWidths(1, 1, 50);
+    siswa.setColumnWidths(2, 1, 250);
+  }
+
+  return {
+    siswa: siswa,
+    pembayaran: ensureSheet_(SHEET_PEMBAYARAN, [
+      'Timestamp', 'Nama', 'Tanggal Bayar', 'Jumlah (Rp)', 'Keterangan', 'Request ID'
+    ]),
+    pengeluaran: ensureSheet_(SHEET_PENGELUARAN, [
+      'Timestamp', 'Tanggal', 'Deskripsi', 'Jumlah (Rp)', 'Request ID'
+    ]),
+    pengaturan: ensureSheet_(SHEET_PENGATURAN, ['Key', 'Value']),
+    history: ensureSheet_(SHEET_HISTORY_ADMIN, [
+      'Timestamp', 'Tanggal', 'Nama', 'Jumlah (Rp)', 'Keterangan', 'Status', 'Request ID'
+    ])
+  };
+}
+
+function setupSheets() {
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const settings = readSettings_(sheets.pengaturan);
+    if (!settings.NamaKelas) setSetting_(sheets.pengaturan, 'NamaKelas', 'Kas Kelas 12.5');
+    if (!settings.TanggalMulai) setSetting_(sheets.pengaturan, 'TanggalMulai', formatISO_(new Date()));
+    if (settings.IuranMingguan == null || settings.IuranMingguan === '') {
+      setSetting_(sheets.pengaturan, 'IuranMingguan', 5000);
+    }
+    if (settings.SaldoAwal == null || settings.SaldoAwal === '') {
+      setSetting_(sheets.pengaturan, 'SaldoAwal', 0);
+    }
+    SpreadsheetApp.flush();
+    return 'Setup selesai.';
+  });
+}
+
+function readSettings_(sheet) {
+  const rows = sheetValues_(sheet || getSheet_(SHEET_PENGATURAN, true));
+  const settings = {};
+  for (let i = 1; i < rows.length; i++) {
+    const key = String(rows[i][0] == null ? '' : rows[i][0]).trim();
+    if (key && !(key in settings)) settings[key] = rows[i][1];
+  }
+  return settings;
+}
+
+function setSetting_(sheet, key, value) {
+  const rows = sheetValues_(sheet);
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] == null ? '' : rows[i][0]).trim() === key) {
+      sheet.getRange(i + 1, 2).setValue(value);
+      return i + 1;
+    }
+  }
+  return appendRecord_(sheet, [key, value]);
+}
+
+function getStudentListFromSheet_(sheet) {
+  const rows = sheetValues_(sheet);
+  const names = [];
+  const seen = {};
+  for (let i = 1; i < rows.length; i++) {
+    const name = cleanText_(rows[i][1], 120);
+    const key = normalizeName_(name);
+    if (!name || seen[key]) continue;
+    seen[key] = true;
+    names.push(name);
+  }
+  return names;
+}
+
+function getStudentList() {
+  return getStudentListFromSheet_(getSheet_(SHEET_SISWA, true));
+}
+
+function studentMap_(students) {
+  const map = {};
+  students.forEach(function(name) {
+    map[normalizeName_(name)] = name;
+  });
+  return map;
+}
+
+function readPayments_(sheet, studentsByKey) {
+  const rows = sheetValues_(sheet);
+  const records = [];
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const hasData = row.some(function(cell) {
+      return String(cell == null ? '' : cell).trim() !== '';
+    });
+    if (!hasData) continue;
+
+    const timestamp = dateValue_(row[0]);
+    const paymentDate = dateValue_(row[2]) || timestamp;
+    const rawName = cleanText_(row[1], 120);
+    const canonicalName = studentsByKey[normalizeName_(rawName)] || rawName;
+    const amount = amountOrZero_(row[3]);
+    records.push({
+      rowNumber: i + 1,
+      timestamp: timestamp,
+      timestampRaw: timestamp ? timestamp.getTime() : 0,
+      date: paymentDate,
+      dateRaw: paymentDate ? paymentDate.getTime() : 0,
+      dateISO: paymentDate ? formatISO_(paymentDate) : '',
+      nama: canonicalName,
+      namaAsli: rawName,
+      knownStudent: !!studentsByKey[normalizeName_(rawName)],
+      jumlah: amount,
+      keterangan: cleanText_(row[4], 200),
+      requestId: String(row[5] == null ? '' : row[5]).trim(),
+      valid: !!rawName && amount > 0 && !!paymentDate
+    });
+  }
+  return records;
+}
+
+function readExpenses_(sheet) {
+  const rows = sheetValues_(sheet);
+  const records = [];
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const hasData = row.some(function(cell) {
+      return String(cell == null ? '' : cell).trim() !== '';
+    });
+    if (!hasData) continue;
+
+    const timestamp = dateValue_(row[0]);
+    const expenseDate = dateValue_(row[1]) || timestamp;
+    const amount = amountOrZero_(row[3]);
+    records.push({
+      rowNumber: i + 1,
+      timestamp: timestamp,
+      timestampRaw: timestamp ? timestamp.getTime() : 0,
+      date: expenseDate,
+      dateRaw: expenseDate ? expenseDate.getTime() : 0,
+      dateISO: expenseDate ? formatISO_(expenseDate) : '',
+      deskripsi: cleanText_(row[2], 200),
+      jumlah: amount,
+      requestId: String(row[4] == null ? '' : row[4]).trim(),
+      valid: !!cleanText_(row[2], 200) && amount > 0 && !!expenseDate
+    });
+  }
+  return records;
+}
+
+function readHistory_(sheet) {
+  const rows = sheetValues_(sheet);
+  const records = [];
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const hasData = row.some(function(cell) {
+      return String(cell == null ? '' : cell).trim() !== '';
+    });
+    if (!hasData) continue;
+    const timestamp = dateValue_(row[0]);
+    const paymentDate = dateValue_(row[1]) || timestamp;
+    records.push({
+      rowNumber: i + 1,
+      timestamp: timestamp,
+      timestampRaw: timestamp ? timestamp.getTime() : 0,
+      date: paymentDate,
+      dateRaw: paymentDate ? paymentDate.getTime() : 0,
+      dateISO: paymentDate ? formatISO_(paymentDate) : '',
+      nama: cleanText_(row[2], 120),
+      jumlah: amountOrZero_(row[3]),
+      keterangan: cleanText_(row[4], 200),
+      status: cleanText_(row[5], 50) || 'Berhasil',
+      requestId: String(row[6] == null ? '' : row[6]).trim()
+    });
+  }
+  return records;
+}
+
+function readSnapshot_() {
+  const settings = readSettings_();
+  const students = getStudentList();
+  const studentsByKey = studentMap_(students);
+  const payments = readPayments_(getSheet_(SHEET_PEMBAYARAN, true), studentsByKey);
+  const expenses = readExpenses_(getSheet_(SHEET_PENGELUARAN, true));
+  return {
+    settings: settings,
+    students: students,
+    studentsByKey: studentsByKey,
+    payments: payments,
+    expenses: expenses
+  };
+}
+
+function weeksElapsed_(settings) {
+  const start = dateValue_(settings.TanggalMulai);
+  if (!start) return 0;
+  const startDay = parseDateInput_(formatISO_(start), 'Tanggal mulai');
+  const todayDay = parseDateInput_(formatISO_(new Date()), 'Hari ini');
+  if (!startDay || !todayDay || todayDay < startDay) return 0;
+  return Math.floor((todayDay.getTime() - startDay.getTime()) / (7 * 24 * 60 * 60 * 1000)) + 1;
+}
+
+function studentStatuses_(snapshot) {
+  const weeklyFee = amountOrZero_(snapshot.settings.IuranMingguan);
+  const weeks = weeksElapsed_(snapshot.settings);
+  const totalDue = weeks * weeklyFee;
+  const paidByKey = {};
+
+  snapshot.payments.forEach(function(payment) {
+    if (!payment.knownStudent || payment.jumlah <= 0) return;
+    const key = normalizeName_(payment.nama);
+    paidByKey[key] = (paidByKey[key] || 0) + payment.jumlah;
+  });
+
+  return snapshot.students.map(function(name) {
+    const totalPaid = paidByKey[normalizeName_(name)] || 0;
+    const kurang = totalDue - totalPaid;
+    return {
+      nama: name,
+      totalPaid: totalPaid,
+      totalDue: totalDue,
+      kurang: kurang,
+      lunas: kurang <= 0
+    };
+  });
+}
+
+function getStudentStatus(nama) {
+  if (!cleanText_(nama, 120)) throw apiError_('Nama wajib diisi.', 'VALIDATION_ERROR');
+  return withScriptLock_(function() {
+    const snapshot = readSnapshot_();
+    const canonicalName = snapshot.studentsByKey[normalizeName_(nama)];
+    if (!canonicalName) throw apiError_('Nama siswa tidak ditemukan.', 'NOT_FOUND');
+
+    const weeklyFee = amountOrZero_(snapshot.settings.IuranMingguan);
+    const weeks = weeksElapsed_(snapshot.settings);
+    const totalDue = weeks * weeklyFee;
+    const history = snapshot.payments
+      .filter(function(payment) {
+        return payment.knownStudent && normalizeName_(payment.nama) === normalizeName_(canonicalName);
+      })
+      .sort(function(a, b) {
+        return (b.dateRaw - a.dateRaw) ||
+          (b.timestampRaw - a.timestampRaw) ||
+          (b.rowNumber - a.rowNumber);
+      });
+
+    const totalPaid = history.reduce(function(sum, payment) {
+      return sum + Math.max(0, payment.jumlah);
+    }, 0);
+    const kurang = totalDue - totalPaid;
+
+    return {
+      nama: canonicalName,
+      weeklyFee: weeklyFee,
+      weeksElapsed: weeks,
+      totalDue: totalDue,
+      totalPaid: totalPaid,
+      kurang: kurang,
+      lunas: kurang <= 0,
+      history: history.map(function(payment) {
+        return {
+          tanggal: formatTanggalID_(payment.date),
+          tanggalRaw: payment.dateRaw,
+          jumlah: payment.jumlah,
+          keterangan: payment.keterangan
+        };
+      })
+    };
+  }, 10000);
+}
+
+function getAdminDashboard(pin) {
+  requireAdmin_(pin);
+  return withScriptLock_(function() {
+    const snapshot = readSnapshot_();
+    const statuses = studentStatuses_(snapshot);
+    const totalTerkumpul = snapshot.payments.reduce(function(sum, payment) {
+      return sum + Math.max(0, payment.jumlah);
+    }, 0);
+    const totalPengeluaran = snapshot.expenses.reduce(function(sum, expense) {
+      return sum + Math.max(0, expense.jumlah);
+    }, 0);
+    const saldoAwal = amountOrZero_(snapshot.settings.SaldoAwal);
+    const startDate = dateValue_(snapshot.settings.TanggalMulai);
+
+    const recentPayments = snapshot.payments.slice()
+      .sort(function(a, b) {
+        return (b.timestampRaw - a.timestampRaw) ||
+          (b.dateRaw - a.dateRaw) ||
+          (b.rowNumber - a.rowNumber);
+      })
+      .slice(0, 15)
+      .map(function(payment) {
+        return {
+          tanggal: formatTanggalID_(payment.date),
+          nama: payment.nama,
+          jumlah: payment.jumlah,
+          keterangan: payment.keterangan,
+          status: payment.valid ? 'Berhasil' : 'Perlu dicek'
+        };
+      });
+
+    const recentExpenses = snapshot.expenses.slice()
+      .sort(function(a, b) {
+        return (b.timestampRaw - a.timestampRaw) ||
+          (b.dateRaw - a.dateRaw) ||
+          (b.rowNumber - a.rowNumber);
+      })
+      .slice(0, 15)
+      .map(function(expense) {
+        return {
+          tanggal: formatTanggalID_(expense.date),
+          deskripsi: expense.deskripsi,
+          jumlah: expense.jumlah
+        };
+      });
+
+    const unknownPayments = snapshot.payments.filter(function(payment) {
+      return !payment.knownStudent && payment.jumlah > 0;
+    });
+
+    return {
+      namaKelas: snapshot.settings.NamaKelas || 'Kas Kelas 12.5',
+      weeklyFee: amountOrZero_(snapshot.settings.IuranMingguan),
+      weeksElapsed: weeksElapsed_(snapshot.settings),
+      tanggalMulai: startDate ? formatTanggalID_(startDate) : '-',
+      tanggalMulaiISO: startDate ? formatISO_(startDate) : '',
+      saldoAwal: saldoAwal,
+      saldoSaatIni: saldoAwal + totalTerkumpul - totalPengeluaran,
+      totalTerkumpul: totalTerkumpul,
+      totalPengeluaran: totalPengeluaran,
+      jumlahLunas: statuses.filter(function(s) { return s.lunas; }).length,
+      jumlahBelumLunas: statuses.filter(function(s) { return !s.lunas; }).length,
+      pembayaranTidakDikenal: unknownPayments.length,
+      nominalTidakDikenal: unknownPayments.reduce(function(sum, p) { return sum + p.jumlah; }, 0),
+      students: statuses,
+      recentPayments: recentPayments,
+      recentExpenses: recentExpenses
+    };
+  }, 10000);
+}
+
+function appendRecord_(sheet, values) {
+  const rowNumber = Math.max(2, sheet.getLastRow() + 1);
+  sheet.getRange(rowNumber, 1, 1, values.length).setValues([values]);
+  return rowNumber;
+}
+
+function findByRequestId_(records, id) {
+  if (!id) return null;
+  for (let i = 0; i < records.length; i++) {
+    if (records[i].requestId === id) return records[i];
+  }
+  return null;
+}
+
+function addPayment(body) {
+  requireAdmin_(body.pin);
+  const rawName = cleanText_(body.nama, 120);
+  const amount = parseAmount_(body.jumlah, 'Jumlah pembayaran');
+  const paymentDate = parseDateInput_(body.tanggal, 'Tanggal bayar') ||
+    parseDateInput_(formatISO_(new Date()), 'Tanggal bayar');
+  const keterangan = cleanText_(body.keterangan, 200);
+  const id = requestId_(body.requestId);
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const students = getStudentListFromSheet_(sheets.siswa);
+    const studentsByKey = studentMap_(students);
+    const canonicalName = studentsByKey[normalizeName_(rawName)];
+    if (!canonicalName) {
+      throw apiError_(
+        'Nama siswa tidak ada di daftar. Tambahkan siswa dulu agar pembayaran tidak hilang dari status.',
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const payments = readPayments_(sheets.pembayaran, studentsByKey);
+    const history = readHistory_(sheets.history);
+    const existingPayment = findByRequestId_(payments, id);
+    const existingHistory = findByRequestId_(history, id);
+
+    if (existingPayment || existingHistory) {
+      // Repair a partial write from the old version: whichever side exists
+      // is used to recreate the missing mirror/source row exactly once.
+      let paymentRow = existingPayment ? existingPayment.rowNumber : null;
+      if (!existingPayment && existingHistory) {
+        paymentRow = appendRecord_(sheets.pembayaran, [
+          existingHistory.timestamp || new Date(),
+          canonicalName,
+          existingHistory.date || paymentDate,
+          existingHistory.jumlah || amount,
+          existingHistory.keterangan || keterangan,
+          id
+        ]);
+      }
+      if (existingPayment && !existingHistory) {
+        appendRecord_(sheets.history, [
+          existingPayment.timestamp || new Date(),
+          existingPayment.date || paymentDate,
+          existingPayment.nama,
+          existingPayment.jumlah,
+          existingPayment.keterangan,
+          'Berhasil',
+          id
+        ]);
+      }
+      SpreadsheetApp.flush();
+      return {
+        message: 'Pembayaran ' + canonicalName + ' sudah tercatat sebelumnya; tidak diduplikat.',
+        duplicate: true,
+        requestId: id,
+        rowNumber: paymentRow
+      };
+    }
+
+    const now = new Date();
+    const paymentRow = appendRecord_(sheets.pembayaran, [
+      now, canonicalName, paymentDate, amount, keterangan, id
+    ]);
+    appendRecord_(sheets.history, [
+      now, paymentDate, canonicalName, amount, keterangan, 'Berhasil', id
+    ]);
+    SpreadsheetApp.flush();
+
+    return {
+      message: 'Pembayaran ' + canonicalName + ' berhasil dicatat.',
+      duplicate: false,
+      requestId: id,
+      rowNumber: paymentRow
+    };
+  });
+}
+
+function addExpense(body) {
+  requireAdmin_(body.pin);
+  const deskripsi = cleanText_(body.deskripsi, 200);
+  if (!deskripsi) throw apiError_('Deskripsi wajib diisi.', 'VALIDATION_ERROR');
+  const amount = parseAmount_(body.jumlah, 'Jumlah pengeluaran');
+  const expenseDate = parseDateInput_(body.tanggal, 'Tanggal pengeluaran') ||
+    parseDateInput_(formatISO_(new Date()), 'Tanggal pengeluaran');
+  const id = requestId_(body.requestId);
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const existing = findByRequestId_(readExpenses_(sheets.pengeluaran), id);
+    if (existing) {
+      return {
+        message: 'Pengeluaran sudah tercatat sebelumnya; tidak diduplikat.',
+        duplicate: true,
+        requestId: id,
+        rowNumber: existing.rowNumber
+      };
+    }
+
+    const rowNumber = appendRecord_(sheets.pengeluaran, [
+      new Date(), expenseDate, deskripsi, amount, id
+    ]);
+    SpreadsheetApp.flush();
+    return {
+      message: 'Pengeluaran berhasil dicatat.',
+      duplicate: false,
+      requestId: id,
+      rowNumber: rowNumber
+    };
+  });
+}
+
+function updateSettings(body) {
+  requireAdmin_(body.pin);
+
+  // Validate everything before writing anything, so a bad field cannot
+  // leave settings half-updated.
+  const updates = [];
+  if (body.tanggalMulai) {
+    const start = parseDateInput_(body.tanggalMulai, 'Tanggal mulai');
+    updates.push(['TanggalMulai', formatISO_(start)]);
+  }
+  if (body.iuranMingguan !== null && body.iuranMingguan !== undefined && body.iuranMingguan !== '') {
+    updates.push(['IuranMingguan', parseAmount_(body.iuranMingguan, 'Iuran mingguan')]);
+  }
+  if (body.saldoAwal !== null && body.saldoAwal !== undefined && body.saldoAwal !== '') {
+    const saldoAwal = Number(body.saldoAwal);
+    if (!isFinite(saldoAwal) || Math.round(saldoAwal) !== saldoAwal) {
+      throw apiError_('Saldo awal harus berupa rupiah bulat.', 'VALIDATION_ERROR');
+    }
+    updates.push(['SaldoAwal', saldoAwal]);
+  }
+  if (!updates.length) throw apiError_('Tidak ada pengaturan yang diubah.', 'VALIDATION_ERROR');
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    updates.forEach(function(update) {
+      setSetting_(sheets.pengaturan, update[0], update[1]);
+    });
+    SpreadsheetApp.flush();
+    return { message: 'Pengaturan disimpan.', duplicate: false };
+  });
+}
+
+function addStudent(body) {
+  requireAdmin_(body.pin);
+  const nama = cleanText_(body.nama, 120);
+  if (!nama) throw apiError_('Nama wajib diisi.', 'VALIDATION_ERROR');
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const students = getStudentListFromSheet_(sheets.siswa);
+    const existing = studentMap_(students)[normalizeName_(nama)];
+    if (existing) {
+      return {
+        message: existing + ' sudah ada di daftar; tidak diduplikat.',
+        duplicate: true
+      };
+    }
+
+    const rows = sheetValues_(sheets.siswa);
+    let maxNumber = 0;
+    for (let i = 1; i < rows.length; i++) {
+      maxNumber = Math.max(maxNumber, Number(rows[i][0]) || 0);
+    }
+    const rowNumber = appendRecord_(sheets.siswa, [maxNumber + 1, nama]);
+    SpreadsheetApp.flush();
+    return {
+      message: nama + ' berhasil ditambahkan.',
+      duplicate: false,
+      rowNumber: rowNumber
+    };
+  });
+}
+
+function transparencyFromSnapshot_(snapshot) {
+  const saldoAwal = amountOrZero_(snapshot.settings.SaldoAwal);
+  const transactions = [];
+
+  snapshot.payments.forEach(function(payment) {
+    if (!payment.nama && payment.jumlah === 0) return;
+    transactions.push({
+      date: payment.date,
+      tanggalRaw: payment.dateRaw,
+      timestampRaw: payment.timestampRaw,
+      rowNumber: payment.rowNumber,
+      jenis: 'masuk',
+      deskripsi: 'Iuran kas — ' + (payment.nama || 'Nama kosong'),
+      jumlah: Math.max(0, payment.jumlah)
+    });
+  });
+
+  snapshot.expenses.forEach(function(expense) {
+    if (!expense.deskripsi && expense.jumlah === 0) return;
+    transactions.push({
+      date: expense.date,
+      tanggalRaw: expense.dateRaw,
+      timestampRaw: expense.timestampRaw,
+      rowNumber: expense.rowNumber,
+      jenis: 'keluar',
+      deskripsi: expense.deskripsi || 'Pengeluaran tanpa deskripsi',
+      jumlah: Math.max(0, expense.jumlah)
+    });
+  });
+
+  transactions.sort(function(a, b) {
+    const aValid = a.tanggalRaw > 0;
+    const bValid = b.tanggalRaw > 0;
+    if (aValid !== bValid) return aValid ? -1 : 1;
+    return (a.tanggalRaw - b.tanggalRaw) ||
+      (a.timestampRaw - b.timestampRaw) ||
+      (a.rowNumber - b.rowNumber);
+  });
+
+  let saldo = saldoAwal;
+  const chronological = transactions.map(function(t) {
+    saldo += t.jenis === 'masuk' ? t.jumlah : -t.jumlah;
+    return {
+      tanggal: formatTanggalID_(t.date),
+      tanggalRaw: t.tanggalRaw,
+      jenis: t.jenis,
+      deskripsi: t.deskripsi,
+      jumlah: t.jumlah,
+      saldo: saldo
+    };
+  });
+  const newestFirst = chronological.slice().reverse();
+
+  return {
+    namaKelas: snapshot.settings.NamaKelas || 'Kas Kelas 12.5',
+    saldoAwal: saldoAwal,
+    saldoAkhir: saldo,
+    totalPemasukan: chronological
+      .filter(function(t) { return t.jenis === 'masuk'; })
+      .reduce(function(sum, t) { return sum + t.jumlah; }, 0),
+    totalPengeluaran: chronological
+      .filter(function(t) { return t.jenis === 'keluar'; })
+      .reduce(function(sum, t) { return sum + t.jumlah; }, 0),
+    transactions: newestFirst,
+    pemasukanHistory: newestFirst.filter(function(t) { return t.jenis === 'masuk'; }),
+    pengeluaranHistory: newestFirst.filter(function(t) { return t.jenis === 'keluar'; })
+  };
+}
+
+function getTransparencyData() {
+  return withScriptLock_(function() {
+    return transparencyFromSnapshot_(readSnapshot_());
+  }, 10000);
+}
+
+function getTransparencyDashboard() {
+  return withScriptLock_(function() {
+    const snapshot = readSnapshot_();
+    const data = transparencyFromSnapshot_(snapshot);
+    const statuses = studentStatuses_(snapshot);
+    const chronological = data.transactions.slice().reverse();
+    const daily = {};
+    const order = [];
+
+    chronological.forEach(function(t) {
+      if (!t.tanggalRaw) return;
+      if (!daily[t.tanggal]) {
+        daily[t.tanggal] = { in: 0, out: 0, saldo: t.saldo };
+        order.push(t.tanggal);
+      }
+      if (t.jenis === 'masuk') daily[t.tanggal].in += t.jumlah;
+      else daily[t.tanggal].out += t.jumlah;
+      daily[t.tanggal].saldo = t.saldo;
+    });
+
+    const recentDays = order.slice(-14);
+    return {
+      saldo: data.saldoAkhir,
+      totalMasuk: data.totalPemasukan,
+      totalKeluar: data.totalPengeluaran,
+      mingguBerjalan: weeksElapsed_(snapshot.settings),
+      lunas: statuses.filter(function(s) { return s.lunas; }).length,
+      belumLunas: statuses.filter(function(s) { return !s.lunas; }).length,
+      labels: recentDays,
+      balance: recentDays.map(function(k) { return daily[k].saldo; }),
+      income: recentDays.map(function(k) { return daily[k].in; }),
+      expense: recentDays.map(function(k) { return daily[k].out; }),
+      transactions: data.transactions,
+      pemasukanHistory: data.pemasukanHistory,
+      pengeluaranHistory: data.pengeluaranHistory
+    };
+  }, 10000);
+}
+
+function duplicateGroups_(records, keyFn, describeFn) {
+  const groups = {};
+  records.forEach(function(record) {
+    const key = keyFn(record);
+    if (!key) return;
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(record);
+  });
+  return Object.keys(groups)
+    .filter(function(key) { return groups[key].length > 1; })
+    .map(function(key) { return describeFn(groups[key]); })
+    .slice(0, 50);
+}
+
+function auditData(pin) {
+  requireAdmin_(pin);
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const snapshot = readSnapshot_();
+    const history = readHistory_(sheets.history);
+    const studentRows = sheetValues_(sheets.siswa).slice(1)
+      .map(function(row, index) {
+        return { rowNumber: index + 2, nama: cleanText_(row[1], 120) };
+      })
+      .filter(function(row) { return row.nama; });
+
+    const paymentTotal = snapshot.payments.reduce(function(sum, p) {
+      return sum + Math.max(0, p.jumlah);
+    }, 0);
+    const historyTotal = history.reduce(function(sum, h) {
+      return sum + Math.max(0, h.jumlah);
+    }, 0);
+
+    return {
+      generatedAt: Utilities.formatDate(new Date(), TIME_ZONE, 'yyyy-MM-dd HH:mm:ss'),
+      counts: {
+        siswa: snapshot.students.length,
+        pembayaran: snapshot.payments.length,
+        pengeluaran: snapshot.expenses.length,
+        historyAdmin: history.length
+      },
+      totals: {
+        pembayaran: paymentTotal,
+        historyAdmin: historyTotal,
+        selisihHistory: paymentTotal - historyTotal,
+        pengeluaran: snapshot.expenses.reduce(function(sum, e) {
+          return sum + Math.max(0, e.jumlah);
+        }, 0)
+      },
+      duplicateStudentNames: duplicateGroups_(
+        studentRows,
+        function(row) { return normalizeName_(row.nama); },
+        function(rows) {
+          return {
+            nama: rows[0].nama,
+            rows: rows.map(function(row) { return row.rowNumber; })
+          };
+        }
+      ),
+      duplicatePaymentRequestIds: duplicateGroups_(
+        snapshot.payments,
+        function(p) { return p.requestId; },
+        function(rows) {
+          return {
+            requestId: rows[0].requestId,
+            rows: rows.map(function(row) { return row.rowNumber; })
+          };
+        }
+      ),
+      duplicateExpenseRequestIds: duplicateGroups_(
+        snapshot.expenses,
+        function(e) { return e.requestId; },
+        function(rows) {
+          return {
+            requestId: rows[0].requestId,
+            rows: rows.map(function(row) { return row.rowNumber; })
+          };
+        }
+      ),
+      // Exact-looking duplicates are candidates for manual review only.
+      // Two identical payments can be legitimate, so audit never deletes.
+      possibleDuplicatePayments: duplicateGroups_(
+        snapshot.payments,
+        function(p) {
+          return [
+            normalizeName_(p.nama), p.dateISO, p.jumlah,
+            normalizeName_(p.keterangan)
+          ].join('|');
+        },
+        function(rows) {
+          return {
+            nama: rows[0].nama,
+            tanggal: rows[0].dateISO,
+            jumlah: rows[0].jumlah,
+            keterangan: rows[0].keterangan,
+            rows: rows.map(function(row) { return row.rowNumber; }),
+            timestamps: rows.map(function(row) {
+              return row.timestamp
+                ? Utilities.formatDate(row.timestamp, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss')
+                : '';
+            })
+          };
+        }
+      ),
+      possibleDuplicateExpenses: duplicateGroups_(
+        snapshot.expenses,
+        function(e) {
+          return [normalizeName_(e.deskripsi), e.dateISO, e.jumlah].join('|');
+        },
+        function(rows) {
+          return {
+            deskripsi: rows[0].deskripsi,
+            tanggal: rows[0].dateISO,
+            jumlah: rows[0].jumlah,
+            rows: rows.map(function(row) { return row.rowNumber; }),
+            timestamps: rows.map(function(row) {
+              return row.timestamp
+                ? Utilities.formatDate(row.timestamp, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss')
+                : '';
+            })
+          };
+        }
+      ),
+      unknownStudentPayments: snapshot.payments
+        .filter(function(p) { return !p.knownStudent; })
+        .slice(0, 50)
+        .map(function(p) {
+          return {
+            rowNumber: p.rowNumber,
+            nama: p.namaAsli,
+            tanggal: p.dateISO,
+            jumlah: p.jumlah
+          };
+        }),
+      invalidPayments: snapshot.payments
+        .filter(function(p) { return !p.valid; })
+        .slice(0, 50)
+        .map(function(p) {
+          return {
+            rowNumber: p.rowNumber,
+            nama: p.namaAsli,
+            tanggal: p.dateISO,
+            jumlah: p.jumlah
+          };
+        }),
+      invalidExpenses: snapshot.expenses
+        .filter(function(e) { return !e.valid; })
+        .slice(0, 50)
+        .map(function(e) {
+          return {
+            rowNumber: e.rowNumber,
+            deskripsi: e.deskripsi,
+            tanggal: e.dateISO,
+            jumlah: e.jumlah
+          };
+        })
+    };
+  }, 10000);
+}
+
+function backfillAdminHistory() {
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    if (readHistory_(sheets.history).length > 0) {
+      return 'History sudah memiliki data; tidak ditimpa.';
+    }
+    const studentsByKey = studentMap_(getStudentListFromSheet_(sheets.siswa));
+    const payments = readPayments_(sheets.pembayaran, studentsByKey);
+    if (!payments.length) return 'Tidak ada pembayaran lama untuk dipindahkan.';
+
+    const output = payments.map(function(payment) {
+      return [
+        payment.timestamp || payment.date || new Date(),
+        payment.date || payment.timestamp || new Date(),
+        payment.nama,
+        payment.jumlah,
+        payment.keterangan,
+        'Berhasil',
+        payment.requestId || ''
+      ];
+    });
+    sheets.history
+      .getRange(2, 1, output.length, output[0].length)
+      .setValues(output);
+    SpreadsheetApp.flush();
+    return 'History lama dipindahkan: ' + output.length + ' transaksi.';
+  });
+}

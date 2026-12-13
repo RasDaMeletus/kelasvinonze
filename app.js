@@ -13,6 +13,8 @@ const API_BASE = '/api/gas';
 // riwayat (Semua/Pemasukan/Pengeluaran) bisa difilter di frontend tanpa
 // request tambahan ke server.
 let lastTransparencyData = null;
+let transparencyLoadInFlight = false;
+let transparencyRequestSequence = 0;
 
 
 /**
@@ -29,11 +31,24 @@ async function apiGet(action, params = {}) {
     }
   });
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    cache: 'no-store',
-    headers: { 'Accept': 'application/json' }
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(function() { controller.abort(); }, 60000);
+  let response;
+  try {
+    response = await fetch(url.toString(), {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json' },
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      throw new Error('Server terlalu lama merespons. Coba lagi.');
+    }
+    throw new Error('Koneksi ke server gagal. Coba lagi.');
+  } finally {
+    clearTimeout(timer);
+  }
 
   let payload;
   try {
@@ -154,10 +169,16 @@ function drawCashChart(data) {
 }
 
 async function loadLiveTransparency() {
+  // GAS can take longer than the 60-second refresh interval. Overlapping
+  // responses used to let an older payload overwrite newer data.
+  if (transparencyLoadInFlight) return;
+  transparencyLoadInFlight = true;
+  const sequence = ++transparencyRequestSequence;
   const status = document.getElementById('liveStatus');
 
   try {
     const res = await apiGet('getTransparencyDashboard');
+    if (sequence !== transparencyRequestSequence) return;
     lastTransparencyData = res;
 
     setText('liveSaldo', rupiah(res.saldo ?? res.balance ?? 0));
@@ -185,10 +206,14 @@ async function loadLiveTransparency() {
     }
   } catch (error) {
     console.error('Dashboard error:', error);
-    if (status) {
-      status.textContent = '● Gagal memuat';
+    if (status && sequence === transparencyRequestSequence) {
+      status.textContent = lastTransparencyData
+        ? '● Data terakhir; refresh gagal'
+        : '● Gagal memuat';
       status.className = 'status-pill pill-amber';
     }
+  } finally {
+    transparencyLoadInFlight = false;
   }
 }
 

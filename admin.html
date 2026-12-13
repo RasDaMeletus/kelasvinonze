@@ -50,6 +50,7 @@
         <div class="meta-item">◷ <strong id="dBelumLunas">-</strong> siswa belum lunas</div>
         <div class="meta-item">Mulai perhitungan: <strong id="dTglMulai">-</strong></div>
       </div>
+      <p class="msg" id="dataWarning"></p>
     </div>
 
     <div class="tabs" id="tabBar">
@@ -73,7 +74,7 @@
           </div>
           <div>
             <label>Jumlah (Rp)</label>
-            <input type="number" id="bayarJumlah" value="5000" step="1000">
+            <input type="number" id="bayarJumlah" value="5000" min="1" step="1" inputmode="numeric">
           </div>
         </div>
         <label>Keterangan (opsional)</label>
@@ -99,7 +100,7 @@
         <label>Deskripsi Pengeluaran</label>
         <input type="text" id="keluarDeskripsi" placeholder="mis. beli spidol & kertas HVS">
         <label>Jumlah (Rp)</label>
-        <input type="number" id="keluarJumlah" step="1000">
+        <input type="number" id="keluarJumlah" min="1" step="1" inputmode="numeric">
         <button type="button" id="submitKeluarBtn">Simpan Pengeluaran</button>
       </div>
 
@@ -141,6 +142,14 @@
         <label>Nama Siswa</label>
         <input type="text" id="siswaBaruNama" placeholder="Nama lengkap">
         <button type="button" id="submitSiswaBaruBtn">Tambah Siswa</button>
+      </div>
+
+      <div class="card">
+        <h2>Audit Data</h2>
+        <p class="muted">Memeriksa kandidat data dobel, nama tidak dikenal, baris tidak valid, dan selisih History Admin. Audit hanya membaca data dan tidak menghapus apa pun.</p>
+        <p class="msg" id="auditMsg"></p>
+        <button type="button" id="auditDataBtn">Jalankan Audit Data</button>
+        <pre id="auditOutput" style="white-space:pre-wrap;word-break:break-word;margin-top:14px;font-size:12px;line-height:1.55;"></pre>
       </div>
     </div>
 

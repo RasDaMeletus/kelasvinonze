@@ -48,7 +48,8 @@ const ALLOWED_GET_ACTIONS = [
 ];
 const ALLOWED_POST_ACTIONS = [
   'login', 'getAdminDashboard', 'addPayment', 'addExpense',
-  'updateSettings', 'addStudent', 'auditData'
+  'updateSettings', 'addStudent', 'auditData',
+  'deletePayment', 'deleteExpense'
 ];
 
 function doGet(e) {
@@ -115,6 +116,12 @@ function doPost(e) {
         break;
       case 'auditData':
         data = auditData(body.pin);
+        break;
+      case 'deletePayment':
+        data = deletePayment(body);
+        break;
+      case 'deleteExpense':
+        data = deleteExpense(body);
         break;
     }
     return jsonResponse_({ success: true, data: data });
@@ -615,7 +622,9 @@ function getAdminDashboard(pin) {
       .slice(0, 15)
       .map(function(payment) {
         return {
+          rowNumber: payment.rowNumber,
           tanggal: formatTanggalID_(payment.date),
+          tanggalISO: payment.dateISO,
           nama: payment.nama,
           jumlah: payment.jumlah,
           keterangan: payment.keterangan,
@@ -632,7 +641,9 @@ function getAdminDashboard(pin) {
       .slice(0, 15)
       .map(function(expense) {
         return {
+          rowNumber: expense.rowNumber,
           tanggal: formatTanggalID_(expense.date),
+          tanggalISO: expense.dateISO,
           deskripsi: expense.deskripsi,
           jumlah: expense.jumlah
         };
@@ -658,7 +669,10 @@ function getAdminDashboard(pin) {
       nominalTidakDikenal: unknownPayments.reduce(function(sum, p) { return sum + p.jumlah; }, 0),
       students: statuses,
       recentPayments: recentPayments,
-      recentExpenses: recentExpenses
+      recentExpenses: recentExpenses,
+      // Automatic duplicate detection on every dashboard load, so the
+      // admin panel can warn without the admin running Audit Data first.
+      duplicates: detectDuplicates_(snapshot)
     };
   }, 10000);
 }
@@ -966,6 +980,246 @@ function getTransparencyDashboard() {
   }, 10000);
 }
 
+function formatTimestamp_(date) {
+  const valid = dateValue_(date);
+  return valid
+    ? Utilities.formatDate(valid, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss')
+    : '';
+}
+
+// Automatic duplicate detection. Exact-looking rows are candidates for
+// manual review only: two identical payments can be legitimate (e.g. a
+// student paying the same weekly fee twice on purpose), so detection
+// never deletes anything by itself. Rows are sorted oldest first so the
+// panel can hint which row to keep.
+function detectDuplicates_(snapshot) {
+  function groupRows(records, keyFn) {
+    const groups = {};
+    const order = [];
+    records.forEach(function(record) {
+      const key = keyFn(record);
+      if (!key) return;
+      if (!groups[key]) {
+        groups[key] = [];
+        order.push(key);
+      }
+      groups[key].push(record);
+    });
+    return order
+      .map(function(key) { return groups[key]; })
+      .filter(function(rows) { return rows.length > 1; })
+      .map(function(rows) {
+        return rows.slice().sort(function(a, b) {
+          return (a.timestampRaw - b.timestampRaw) ||
+            (a.rowNumber - b.rowNumber);
+        });
+      })
+      .slice(0, 50);
+  }
+
+  const paymentGroups = groupRows(snapshot.payments, function(p) {
+    if (!p.nama || !p.dateISO || !(p.jumlah > 0)) return '';
+    return [
+      normalizeName_(p.nama), p.dateISO, p.jumlah,
+      normalizeName_(p.keterangan)
+    ].join('|');
+  }).map(function(rows) {
+    return {
+      nama: rows[0].nama,
+      tanggal: formatTanggalID_(rows[0].date),
+      tanggalISO: rows[0].dateISO,
+      jumlah: rows[0].jumlah,
+      keterangan: rows[0].keterangan,
+      count: rows.length,
+      rows: rows.map(function(row) {
+        return {
+          rowNumber: row.rowNumber,
+          timestamp: formatTimestamp_(row.timestamp),
+          nama: row.nama,
+          tanggalISO: row.dateISO,
+          jumlah: row.jumlah,
+          keterangan: row.keterangan,
+          requestId: row.requestId
+        };
+      })
+    };
+  });
+
+  const expenseGroups = groupRows(snapshot.expenses, function(e) {
+    if (!e.deskripsi || !e.dateISO || !(e.jumlah > 0)) return '';
+    return [normalizeName_(e.deskripsi), e.dateISO, e.jumlah].join('|');
+  }).map(function(rows) {
+    return {
+      deskripsi: rows[0].deskripsi,
+      tanggal: formatTanggalID_(rows[0].date),
+      tanggalISO: rows[0].dateISO,
+      jumlah: rows[0].jumlah,
+      count: rows.length,
+      rows: rows.map(function(row) {
+        return {
+          rowNumber: row.rowNumber,
+          timestamp: formatTimestamp_(row.timestamp),
+          deskripsi: row.deskripsi,
+          tanggalISO: row.dateISO,
+          jumlah: row.jumlah,
+          requestId: row.requestId
+        };
+      })
+    };
+  });
+
+  function totalRows(groups) {
+    return groups.reduce(function(sum, g) { return sum + g.count; }, 0);
+  }
+
+  return {
+    payments: paymentGroups,
+    expenses: expenseGroups,
+    totalGroups: paymentGroups.length + expenseGroups.length,
+    totalRows: totalRows(paymentGroups) + totalRows(expenseGroups)
+  };
+}
+
+function deleteRowNumber_(value) {
+  const rowNumber = Number(value);
+  if (!Number.isInteger(rowNumber) || rowNumber < 2) {
+    // Row 1 is the header and must never be deleted.
+    throw apiError_('Nomor baris tidak valid.', 'VALIDATION_ERROR');
+  }
+  return rowNumber;
+}
+
+function fingerprintMismatchError_() {
+  return apiError_(
+    'Data di baris itu sudah berubah (mungkin baris bergeser karena data lain dihapus/ditambah). ' +
+    'Tidak ada yang dihapus. Muat ulang dashboard lalu coba lagi.',
+    'VALIDATION_ERROR'
+  );
+}
+
+// Pure fingerprint check, kept separate so it can be unit-tested locally.
+// expected: {label, tanggalISO, jumlah, keterangan?} from the client.
+// actual: the record currently sitting at that row in the sheet.
+function fingerprintMatches_(expected, actual) {
+  if (!actual) return false;
+  const labelOk =
+    normalizeName_(expected.label) === normalizeName_(actual.label) ||
+    (actual.labelAlt &&
+      normalizeName_(expected.label) === normalizeName_(actual.labelAlt));
+  if (!labelOk) return false;
+  if (String(expected.tanggalISO || '') !== String(actual.tanggalISO || '')) return false;
+  if (Number(expected.jumlah) !== Number(actual.jumlah)) return false;
+  if (expected.keterangan !== undefined && expected.keterangan !== null &&
+      normalizeName_(expected.keterangan) !== normalizeName_(actual.keterangan)) {
+    return false;
+  }
+  return true;
+}
+
+function deletePayment(body) {
+  requireAdmin_(body.pin);
+  const rowNumber = deleteRowNumber_(body.rowNumber);
+  const expected = {
+    label: cleanText_(body.nama, 120),
+    tanggalISO: String(body.tanggalISO || body.tanggal || '').trim(),
+    jumlah: Number(body.jumlah),
+    keterangan: body.keterangan === undefined
+      ? undefined
+      : cleanText_(body.keterangan, 200)
+  };
+  if (!expected.label || !expected.tanggalISO || !(expected.jumlah > 0)) {
+    throw apiError_('Data verifikasi hapus tidak lengkap.', 'VALIDATION_ERROR');
+  }
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const studentsByKey = studentMap_(getStudentListFromSheet_(sheets.siswa));
+    const payments = readPayments_(sheets.pembayaran, studentsByKey);
+    const target = payments.filter(function(p) {
+      return p.rowNumber === rowNumber;
+    })[0];
+
+    if (!fingerprintMatches_(expected, target && {
+      label: target.nama,
+      labelAlt: target.namaAsli,
+      tanggalISO: target.dateISO,
+      jumlah: target.jumlah,
+      keterangan: target.keterangan
+    })) {
+      throw fingerprintMismatchError_();
+    }
+
+    // Find the History Admin mirror row before deleting anything.
+    const history = readHistory_(sheets.history);
+    let mirror = null;
+    if (target.requestId) {
+      mirror = findByRequestId_(history, target.requestId);
+    } else {
+      mirror = history.filter(function(h) {
+        return normalizeName_(h.nama) === normalizeName_(target.nama) &&
+          h.dateISO === target.dateISO &&
+          h.jumlah === target.jumlah;
+      })[0] || null;
+    }
+
+    sheets.pembayaran.deleteRow(rowNumber);
+    let historyDeleted = false;
+    if (mirror && mirror.rowNumber >= 2) {
+      sheets.history.deleteRow(mirror.rowNumber);
+      historyDeleted = true;
+    }
+    SpreadsheetApp.flush();
+
+    return {
+      message: 'Pembayaran ' + target.nama + ' (' +
+        formatTanggalID_(target.date) + ', Rp' +
+        target.jumlah.toLocaleString('id-ID') + ') berhasil dihapus.' +
+        (historyDeleted ? ' Baris cermin di History Admin juga dihapus.' : ''),
+      deletedRow: rowNumber,
+      historyDeleted: historyDeleted
+    };
+  });
+}
+
+function deleteExpense(body) {
+  requireAdmin_(body.pin);
+  const rowNumber = deleteRowNumber_(body.rowNumber);
+  const expected = {
+    label: cleanText_(body.deskripsi, 200),
+    tanggalISO: String(body.tanggalISO || body.tanggal || '').trim(),
+    jumlah: Number(body.jumlah)
+  };
+  if (!expected.label || !expected.tanggalISO || !(expected.jumlah > 0)) {
+    throw apiError_('Data verifikasi hapus tidak lengkap.', 'VALIDATION_ERROR');
+  }
+
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const expenses = readExpenses_(sheets.pengeluaran);
+    const target = expenses.filter(function(e) {
+      return e.rowNumber === rowNumber;
+    })[0];
+
+    if (!fingerprintMatches_(expected, target && {
+      label: target.deskripsi,
+      tanggalISO: target.dateISO,
+      jumlah: target.jumlah
+    })) {
+      throw fingerprintMismatchError_();
+    }
+
+    sheets.pengeluaran.deleteRow(rowNumber);
+    SpreadsheetApp.flush();
+
+    return {
+      message: 'Pengeluaran "' + target.deskripsi + '" (' +
+        formatTanggalID_(target.date) + ', Rp' +
+        target.jumlah.toLocaleString('id-ID') + ') berhasil dihapus.',
+      deletedRow: rowNumber
+    };
+  });
+}
+
 function duplicateGroups_(records, keyFn, describeFn) {
   const groups = {};
   records.forEach(function(record) {
@@ -992,6 +1246,7 @@ function auditData(pin) {
       })
       .filter(function(row) { return row.nama; });
 
+    const duplicates = detectDuplicates_(snapshot);
     const paymentTotal = snapshot.payments.reduce(function(sum, p) {
       return sum + Math.max(0, p.jumlah);
     }, 0);
@@ -1047,48 +1302,26 @@ function auditData(pin) {
       ),
       // Exact-looking duplicates are candidates for manual review only.
       // Two identical payments can be legitimate, so audit never deletes.
-      possibleDuplicatePayments: duplicateGroups_(
-        snapshot.payments,
-        function(p) {
-          return [
-            normalizeName_(p.nama), p.dateISO, p.jumlah,
-            normalizeName_(p.keterangan)
-          ].join('|');
-        },
-        function(rows) {
-          return {
-            nama: rows[0].nama,
-            tanggal: rows[0].dateISO,
-            jumlah: rows[0].jumlah,
-            keterangan: rows[0].keterangan,
-            rows: rows.map(function(row) { return row.rowNumber; }),
-            timestamps: rows.map(function(row) {
-              return row.timestamp
-                ? Utilities.formatDate(row.timestamp, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss')
-                : '';
-            })
-          };
-        }
-      ),
-      possibleDuplicateExpenses: duplicateGroups_(
-        snapshot.expenses,
-        function(e) {
-          return [normalizeName_(e.deskripsi), e.dateISO, e.jumlah].join('|');
-        },
-        function(rows) {
-          return {
-            deskripsi: rows[0].deskripsi,
-            tanggal: rows[0].dateISO,
-            jumlah: rows[0].jumlah,
-            rows: rows.map(function(row) { return row.rowNumber; }),
-            timestamps: rows.map(function(row) {
-              return row.timestamp
-                ? Utilities.formatDate(row.timestamp, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss')
-                : '';
-            })
-          };
-        }
-      ),
+      // Same detection the dashboard runs automatically on every load.
+      possibleDuplicatePayments: duplicates.payments.map(function(g) {
+        return {
+          nama: g.nama,
+          tanggal: g.tanggalISO,
+          jumlah: g.jumlah,
+          keterangan: g.keterangan,
+          rows: g.rows.map(function(row) { return row.rowNumber; }),
+          timestamps: g.rows.map(function(row) { return row.timestamp; })
+        };
+      }),
+      possibleDuplicateExpenses: duplicates.expenses.map(function(g) {
+        return {
+          deskripsi: g.deskripsi,
+          tanggal: g.tanggalISO,
+          jumlah: g.jumlah,
+          rows: g.rows.map(function(row) { return row.rowNumber; }),
+          timestamps: g.rows.map(function(row) { return row.timestamp; })
+        };
+      }),
       unknownStudentPayments: snapshot.payments
         .filter(function(p) { return !p.knownStudent; })
         .slice(0, 50)

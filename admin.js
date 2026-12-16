@@ -12,6 +12,11 @@
 let PIN = '';
 let mutationInFlight = false;
 let dashboardRequestSequence = 0;
+// Fingerprints for delete buttons, keyed by "payment-<row>"/"expense-<row>".
+// Rebuilt on every renderDashboard so a delete always sends the exact
+// nama/deskripsi + tanggalISO + jumlah the admin saw on screen; the
+// backend re-checks them against the sheet row before deleting.
+let deleteTargets = {};
 
 function showMsg(id, text, ok) {
   const el = document.getElementById(id);
@@ -37,6 +42,9 @@ function setMutationBusy(busy, activeButtonId) {
       button.disabled = false;
       if (button.dataset.originalText) button.textContent = button.dataset.originalText;
     }
+  });
+  document.querySelectorAll('.delete-btn').forEach(function(button) {
+    button.disabled = busy;
   });
 }
 
@@ -156,21 +164,40 @@ function renderDashboard(d) {
   });
   if (prevValue) sel.value = prevValue;
 
+  deleteTargets = {};
+
   let pRows = '';
   (d.recentPayments || []).forEach(function(p) {
+    const key = 'payment-' + p.rowNumber;
+    deleteTargets[key] = {
+      kind: 'payment', rowNumber: p.rowNumber, nama: p.nama,
+      tanggal: p.tanggal, tanggalISO: p.tanggalISO,
+      jumlah: p.jumlah, keterangan: p.keterangan || ''
+    };
     pRows += '<tr><td>' + escapeHtml(p.nama) + '</td><td>' +
-      escapeHtml(p.tanggal) + '</td><td>' + rupiah(p.jumlah) + '</td></tr>';
+      escapeHtml(p.tanggal) + '</td><td>' + rupiah(p.jumlah) +
+      '</td><td><button type="button" class="btn-small delete-btn" data-delete-key="' +
+      escapeHtml(key) + '" data-msg-id="bayarMsg">Hapus</button></td></tr>';
   });
   document.getElementById('tablePembayaran').innerHTML =
-    pRows || '<tr><td colspan="3" class="muted">Belum ada data.</td></tr>';
+    pRows || '<tr><td colspan="4" class="muted">Belum ada data.</td></tr>';
 
   let eRows = '';
   (d.recentExpenses || []).forEach(function(e) {
+    const key = 'expense-' + e.rowNumber;
+    deleteTargets[key] = {
+      kind: 'expense', rowNumber: e.rowNumber, deskripsi: e.deskripsi,
+      tanggal: e.tanggal, tanggalISO: e.tanggalISO, jumlah: e.jumlah
+    };
     eRows += '<tr><td>' + escapeHtml(e.tanggal) + '</td><td>' +
-      escapeHtml(e.deskripsi) + '</td><td>' + rupiah(e.jumlah) + '</td></tr>';
+      escapeHtml(e.deskripsi) + '</td><td>' + rupiah(e.jumlah) +
+      '</td><td><button type="button" class="btn-small delete-btn" data-delete-key="' +
+      escapeHtml(key) + '" data-msg-id="keluarMsg">Hapus</button></td></tr>';
   });
   document.getElementById('tablePengeluaran').innerHTML =
-    eRows || '<tr><td colspan="3" class="muted">Belum ada data.</td></tr>';
+    eRows || '<tr><td colspan="4" class="muted">Belum ada data.</td></tr>';
+
+  renderDuplicates(d.duplicates);
 
   let sRows = '';
   (d.students || []).forEach(function(s) {
@@ -193,8 +220,139 @@ function renderDashboard(d) {
   if (saldoInput && d.saldoAwal != null) saldoInput.value = d.saldoAwal;
 }
 
+function renderDuplicates(duplicates) {
+  const dup = duplicates || { payments: [], expenses: [], totalGroups: 0, totalRows: 0 };
+  const totalGroups = Number(dup.totalGroups) || 0;
+
+  const badge = document.getElementById('dupBadge');
+  if (badge) {
+    badge.textContent = totalGroups;
+    badge.style.display = totalGroups > 0 ? '' : 'none';
+  }
+
+  const banner = document.getElementById('duplicateWarning');
+  if (banner) {
+    if (totalGroups > 0) {
+      banner.textContent =
+        '⚠ Terdeteksi ' + totalGroups + ' grup data duplikat (' +
+        (Number(dup.totalRows) || 0) +
+        ' baris). Periksa di tab Duplikat sebelum menghapus apa pun.';
+      banner.className = 'msg err show';
+    } else {
+      banner.textContent = '';
+      banner.className = 'msg';
+    }
+  }
+
+  const container = document.getElementById('duplicateList');
+  if (!container) return;
+
+  if (!totalGroups) {
+    container.innerHTML =
+      '<p class="muted">Tidak ada data duplikat terdeteksi. Semua pembayaran dan pengeluaran terlihat unik.</p>';
+    return;
+  }
+
+  let html = '';
+
+  (dup.payments || []).forEach(function(group) {
+    html += '<h3>Pembayaran dobel: ' + escapeHtml(group.nama) + ' — ' +
+      escapeHtml(group.tanggal) + ' — ' + rupiah(group.jumlah) +
+      (group.keterangan ? ' — ' + escapeHtml(group.keterangan) : '') +
+      ' (' + group.count + ' baris)</h3>';
+    html += '<div class="table-wrap"><table><thead><tr><th>Baris</th><th>Timestamp</th><th>Aksi</th></tr></thead><tbody>';
+    (group.rows || []).forEach(function(row, index) {
+      const key = 'payment-' + row.rowNumber;
+      deleteTargets[key] = {
+        kind: 'payment', rowNumber: row.rowNumber, nama: row.nama,
+        tanggal: group.tanggal, tanggalISO: row.tanggalISO,
+        jumlah: row.jumlah, keterangan: row.keterangan || ''
+      };
+      html += '<tr><td>' + escapeHtml(row.rowNumber) +
+        (index === 0
+          ? ' <span class="status-pill pill-green">pertahankan?</span>'
+          : '') +
+        '</td><td>' + escapeHtml(row.timestamp || '-') +
+        '</td><td><button type="button" class="btn-small delete-btn" data-delete-key="' +
+        escapeHtml(key) + '" data-msg-id="duplikatMsg">Hapus</button></td></tr>';
+    });
+    html += '</tbody></table></div>';
+  });
+
+  (dup.expenses || []).forEach(function(group) {
+    html += '<h3>Pengeluaran dobel: ' + escapeHtml(group.deskripsi) + ' — ' +
+      escapeHtml(group.tanggal) + ' — ' + rupiah(group.jumlah) +
+      ' (' + group.count + ' baris)</h3>';
+    html += '<div class="table-wrap"><table><thead><tr><th>Baris</th><th>Timestamp</th><th>Aksi</th></tr></thead><tbody>';
+    (group.rows || []).forEach(function(row, index) {
+      const key = 'expense-' + row.rowNumber;
+      deleteTargets[key] = {
+        kind: 'expense', rowNumber: row.rowNumber, deskripsi: row.deskripsi,
+        tanggal: group.tanggal, tanggalISO: row.tanggalISO, jumlah: row.jumlah
+      };
+      html += '<tr><td>' + escapeHtml(row.rowNumber) +
+        (index === 0
+          ? ' <span class="status-pill pill-green">pertahankan?</span>'
+          : '') +
+        '</td><td>' + escapeHtml(row.timestamp || '-') +
+        '</td><td><button type="button" class="btn-small delete-btn" data-delete-key="' +
+        escapeHtml(key) + '" data-msg-id="duplikatMsg">Hapus</button></td></tr>';
+    });
+    html += '</tbody></table></div>';
+  });
+
+  container.innerHTML = html;
+}
+
+async function deleteRecord(key, msgId) {
+  if (mutationInFlight) return;
+  const target = deleteTargets[key];
+  if (!target) {
+    showMsg(msgId, 'Data sudah berubah. Muat ulang dashboard lalu coba lagi.', false);
+    return;
+  }
+
+  const label = target.kind === 'payment'
+    ? 'pembayaran ' + target.nama
+    : 'pengeluaran "' + target.deskripsi + '"';
+  const confirmed = window.confirm(
+    'Hapus ' + label + ' tanggal ' + target.tanggal +
+    ' sebesar ' + rupiah(target.jumlah) + ' (baris ' + target.rowNumber + ')?\n\n' +
+    'Saldo kas dan status siswa akan berubah. Tindakan ini tidak bisa dibatalkan.'
+  );
+  if (!confirmed) return;
+
+  setMutationBusy(true);
+  try {
+    const payload = target.kind === 'payment'
+      ? {
+          pin: PIN, rowNumber: target.rowNumber, nama: target.nama,
+          tanggalISO: target.tanggalISO, jumlah: target.jumlah,
+          keterangan: target.keterangan
+        }
+      : {
+          pin: PIN, rowNumber: target.rowNumber, deskripsi: target.deskripsi,
+          tanggalISO: target.tanggalISO, jumlah: target.jumlah
+        };
+    const data = await apiPost(
+      target.kind === 'payment' ? 'deletePayment' : 'deleteExpense',
+      payload
+    );
+    await refreshAfterSave(msgId, data.message || 'Data berhasil dihapus.');
+  } catch (error) {
+    showMsg(msgId, error.message, false);
+    // A fingerprint mismatch means rows shifted; refresh so the admin
+    // sees current row numbers before trying again.
+    if (error && error.code === 'VALIDATION_ERROR') {
+      try { await refreshDashboard(); } catch (_) { /* pesan di atas sudah cukup */ }
+    }
+  } finally {
+    setMutationBusy(false);
+  }
+}
+
 function showTab(name, button) {
-  const tabs = ['bayar', 'keluar', 'siswa', 'setting'];
+  const tabs = ['bayar', 'keluar', 'siswa', 'duplikat', 'setting'];
 
   tabs.forEach(function(t) {
     const panel = document.getElementById('tab-' + t);
@@ -430,6 +588,15 @@ document.addEventListener('DOMContentLoaded', function() {
       showTab(btn.getAttribute('data-tab'), btn);
     });
   }
+
+  document.addEventListener('click', function(e) {
+    const btn = e.target.closest ? e.target.closest('.delete-btn') : null;
+    if (!btn || btn.disabled) return;
+    deleteRecord(
+      btn.getAttribute('data-delete-key'),
+      btn.getAttribute('data-msg-id') || 'duplikatMsg'
+    );
+  });
 
   document.getElementById('submitBayarBtn')?.addEventListener('click', submitBayar);
   document.getElementById('submitKeluarBtn')?.addEventListener('click', submitKeluar);

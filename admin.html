@@ -51,12 +51,14 @@
         <div class="meta-item">Mulai perhitungan: <strong id="dTglMulai">-</strong></div>
       </div>
       <p class="msg" id="dataWarning"></p>
+      <p class="msg" id="duplicateWarning"></p>
     </div>
 
     <div class="tabs" id="tabBar">
       <button type="button" class="tab-btn active" data-tab="bayar">Catat Bayar</button>
       <button type="button" class="tab-btn" data-tab="keluar">Catat Keluar</button>
       <button type="button" class="tab-btn" data-tab="siswa">Status Siswa</button>
+      <button type="button" class="tab-btn" data-tab="duplikat">Duplikat <span class="status-pill pill-red" id="dupBadge" style="display:none;"></span></button>
       <button type="button" class="tab-btn" data-tab="setting">Pengaturan</button>
     </div>
 
@@ -84,8 +86,8 @@
 
       <div class="card">
         <h2>Pembayaran Terbaru</h2>
-        <div class="table-wrap"><table><thead><tr><th>Nama</th><th>Tgl</th><th>Jumlah</th></tr></thead>
-          <tbody id="tablePembayaran"><tr><td colspan="3" class="muted">Memuat...</td></tr></tbody>
+        <div class="table-wrap"><table><thead><tr><th>Nama</th><th>Tgl</th><th>Jumlah</th><th>Aksi</th></tr></thead>
+          <tbody id="tablePembayaran"><tr><td colspan="4" class="muted">Memuat...</td></tr></tbody>
         </table></div>
       </div>
     </div>
@@ -106,8 +108,8 @@
 
       <div class="card">
         <h2>Pengeluaran Terbaru</h2>
-        <div class="table-wrap"><table><thead><tr><th>Tgl</th><th>Deskripsi</th><th>Jumlah</th></tr></thead>
-          <tbody id="tablePengeluaran"><tr><td colspan="3" class="muted">Memuat...</td></tr></tbody>
+        <div class="table-wrap"><table><thead><tr><th>Tgl</th><th>Deskripsi</th><th>Jumlah</th><th>Aksi</th></tr></thead>
+          <tbody id="tablePengeluaran"><tr><td colspan="4" class="muted">Memuat...</td></tr></tbody>
         </table></div>
       </div>
     </div>
@@ -119,6 +121,16 @@
         <div class="table-wrap"><table><thead><tr><th>Nama</th><th>Dibayar</th><th>Kurang</th><th></th></tr></thead>
           <tbody id="tableSiswa"><tr><td colspan="4" class="muted">Memuat...</td></tr></tbody>
         </table></div>
+      </div>
+    </div>
+
+    <!-- TAB: DUPLIKAT -->
+    <div id="tab-duplikat" class="tab-content" style="display:none;">
+      <div class="card">
+        <h2>Data Duplikat Terdeteksi Otomatis</h2>
+        <p class="muted">Sistem memeriksa data dobel setiap dashboard dimuat: pembayaran dengan nama, tanggal, jumlah, dan keterangan yang sama persis, serta pengeluaran dengan deskripsi, tanggal, dan jumlah yang sama persis. Data yang sama persis belum tentu salah — periksa timestamp-nya dulu sebelum menghapus. Menghapus data akan mengubah saldo dan status siswa.</p>
+        <p class="msg" id="duplikatMsg"></p>
+        <div id="duplicateList"><p class="muted">Memuat...</p></div>
       </div>
     </div>
 

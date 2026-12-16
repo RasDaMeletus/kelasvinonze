@@ -49,7 +49,7 @@ const ALLOWED_GET_ACTIONS = [
 const ALLOWED_POST_ACTIONS = [
   'login', 'getAdminDashboard', 'addPayment', 'addExpense',
   'updateSettings', 'addStudent', 'auditData',
-  'deletePayment', 'deleteExpense'
+  'deletePayment', 'deleteExpense', 'deleteAllDuplicates'
 ];
 
 function doGet(e) {
@@ -122,6 +122,9 @@ function doPost(e) {
         break;
       case 'deleteExpense':
         data = deleteExpense(body);
+        break;
+      case 'deleteAllDuplicates':
+        data = deleteAllDuplicates(body);
         break;
     }
     return jsonResponse_({ success: true, data: data });
@@ -1385,5 +1388,86 @@ function backfillAdminHistory() {
       .setValues(output);
     SpreadsheetApp.flush();
     return 'History lama dipindahkan: ' + output.length + ' transaksi.';
+  });
+}
+
+// Automatic duplicate cleanup: for every duplicate group, keep the oldest
+// row (earliest timestamp) and delete the rest. Detection is re-run on the
+// server under the script lock, so the client cannot nominate rows.
+function deleteAllDuplicates(body) {
+  requireAdmin_(body.pin);
+  return withScriptLock_(function() {
+    const sheets = ensureSchema_();
+    const snapshot = readSnapshot_();
+    const duplicates = detectDuplicates_(snapshot);
+
+    const paymentRowsToDelete = [];
+    duplicates.payments.forEach(function(group) {
+      group.rows.slice(1).forEach(function(row) {
+        paymentRowsToDelete.push(row);
+      });
+    });
+    const expenseRowsToDelete = [];
+    duplicates.expenses.forEach(function(group) {
+      group.rows.slice(1).forEach(function(row) {
+        expenseRowsToDelete.push(row);
+      });
+    });
+
+    if (!paymentRowsToDelete.length && !expenseRowsToDelete.length) {
+      return {
+        message: 'Tidak ada duplikat yang perlu dihapus.',
+        deletedPayments: 0, deletedExpenses: 0, deletedHistory: 0
+      };
+    }
+
+    // History mirrors for payments being deleted (one mirror per payment).
+    const history = readHistory_(sheets.history);
+    const usedHistoryRows = {};
+    const historyRowsToDelete = [];
+    paymentRowsToDelete.forEach(function(row) {
+      let mirror = null;
+      if (row.requestId) {
+        mirror = history.filter(function(h) {
+          return h.requestId === row.requestId && !usedHistoryRows[h.rowNumber];
+        })[0] || null;
+      }
+      if (!mirror) {
+        mirror = history.filter(function(h) {
+          return !usedHistoryRows[h.rowNumber] &&
+            normalizeName_(h.nama) === normalizeName_(row.nama) &&
+            h.dateISO === row.tanggalISO && h.jumlah === row.jumlah;
+        })[0] || null;
+      }
+      if (mirror && mirror.rowNumber >= 2) {
+        usedHistoryRows[mirror.rowNumber] = true;
+        historyRowsToDelete.push(mirror.rowNumber);
+      }
+    });
+
+    // Delete bottom-up so row numbers do not shift under us.
+    function deleteRowsDesc(sheet, rowNumbers) {
+      rowNumbers.slice().sort(function(a, b) { return b - a; })
+        .forEach(function(rowNumber) {
+          if (rowNumber >= 2) sheet.deleteRow(rowNumber);
+        });
+    }
+    deleteRowsDesc(sheets.pembayaran,
+      paymentRowsToDelete.map(function(r) { return r.rowNumber; }));
+    deleteRowsDesc(sheets.pengeluaran,
+      expenseRowsToDelete.map(function(r) { return r.rowNumber; }));
+    deleteRowsDesc(sheets.history, historyRowsToDelete);
+    SpreadsheetApp.flush();
+
+    return {
+      message: 'Duplikat dibersihkan otomatis: ' +
+        paymentRowsToDelete.length + ' pembayaran dan ' +
+        expenseRowsToDelete.length +
+        ' pengeluaran dobel dihapus (baris tertua dipertahankan).',
+      deletedPayments: paymentRowsToDelete.length,
+      deletedExpenses: expenseRowsToDelete.length,
+      deletedHistory: historyRowsToDelete.length,
+      groups: duplicates.totalGroups
+    };
   });
 }

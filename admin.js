@@ -30,7 +30,7 @@ function setMutationBusy(busy, activeButtonId) {
   mutationInFlight = busy;
   [
     'submitBayarBtn', 'submitKeluarBtn', 'submitSettingBtn',
-    'submitSiswaBaruBtn', 'auditDataBtn'
+    'submitSiswaBaruBtn', 'auditDataBtn', 'deleteAllDuplicatesBtn'
   ].forEach(function(id) {
     const button = document.getElementById(id);
     if (!button) return;
@@ -247,6 +247,8 @@ function renderDuplicates(duplicates) {
   const container = document.getElementById('duplicateList');
   if (!container) return;
 
+  const autoBtn = document.getElementById('deleteAllDuplicatesBtn');
+  if (autoBtn) autoBtn.style.display = totalGroups > 0 ? '' : 'none';
   if (!totalGroups) {
     container.innerHTML =
       '<p class="muted">Tidak ada data duplikat terdeteksi. Semua pembayaran dan pengeluaran terlihat unik.</p>';
@@ -603,4 +605,24 @@ document.addEventListener('DOMContentLoaded', function() {
   document.getElementById('submitSettingBtn')?.addEventListener('click', submitSetting);
   document.getElementById('submitSiswaBaruBtn')?.addEventListener('click', submitSiswaBaru);
   document.getElementById('auditDataBtn')?.addEventListener('click', auditData);
+  document.getElementById('deleteAllDuplicatesBtn')?.addEventListener('click', deleteAllDuplicates);
 });
+
+async function deleteAllDuplicates() {
+  if (mutationInFlight) return;
+  const confirmed = window.confirm(
+    'Hapus SEMUA data duplikat secara otomatis?\n\n' +
+    'Di setiap grup dobel, baris tertua dipertahankan dan sisanya dihapus. ' +
+    'Saldo kas dan status siswa akan berubah. Tindakan ini tidak bisa dibatalkan.'
+  );
+  if (!confirmed) return;
+  setMutationBusy(true, 'deleteAllDuplicatesBtn');
+  try {
+    const data = await apiPost('deleteAllDuplicates', { pin: PIN });
+    await refreshAfterSave('duplikatMsg', data.message || 'Duplikat dibersihkan.');
+  } catch (error) {
+    showMsg('duplikatMsg', error.message, false);
+  } finally {
+    setMutationBusy(false);
+  }
+}

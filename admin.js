@@ -30,7 +30,7 @@ function setMutationBusy(busy, activeButtonId) {
   mutationInFlight = busy;
   [
     'submitBayarBtn', 'submitKeluarBtn', 'submitSettingBtn',
-    'submitSiswaBaruBtn', 'auditDataBtn', 'deleteAllDuplicatesBtn'
+    'submitSiswaBaruBtn', 'auditDataBtn', 'deleteAllDuplicatesBtn', 'submitCepatBtn'
   ].forEach(function(id) {
     const button = document.getElementById(id);
     if (!button) return;
@@ -98,6 +98,7 @@ async function login() {
     renderDashboard(data);
     document.getElementById('bayarTanggal').valueAsDate = new Date();
     document.getElementById('keluarTanggal').valueAsDate = new Date();
+    document.getElementById('cepatTanggal').valueAsDate = new Date();
   } catch (error) {
     errEl.textContent = error.message;
     errEl.classList.add('show');
@@ -128,8 +129,11 @@ async function refreshAfterSave(messageId, successMessage) {
   }
 }
 
+let lastStudents = [];
 function renderDashboard(d) {
   d = d || {};
+  lastStudents = d.students || [];
+  renderCepatList();
 
   document.getElementById('dSaldo').textContent = rupiah(d.saldoSaatIni);
   document.getElementById('dTerkumpul').textContent = rupiah(d.totalTerkumpul);
@@ -354,7 +358,7 @@ async function deleteRecord(key, msgId) {
 }
 
 function showTab(name, button) {
-  const tabs = ['bayar', 'keluar', 'siswa', 'duplikat', 'setting'];
+  const tabs = ['bayar', 'cepat', 'keluar', 'siswa', 'duplikat', 'setting'];
 
   tabs.forEach(function(t) {
     const panel = document.getElementById('tab-' + t);
@@ -606,6 +610,30 @@ document.addEventListener('DOMContentLoaded', function() {
   document.getElementById('submitSiswaBaruBtn')?.addEventListener('click', submitSiswaBaru);
   document.getElementById('auditDataBtn')?.addEventListener('click', auditData);
   document.getElementById('deleteAllDuplicatesBtn')?.addEventListener('click', deleteAllDuplicates);
+  document.getElementById('submitCepatBtn')?.addEventListener('click', submitCepat);
+  document.getElementById('cepatCari')?.addEventListener('input', renderCepatList);
+  document.getElementById('cepatJumlah')?.addEventListener('input', updateCepatRingkasan);
+  document.querySelectorAll('.cepat-preset').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      document.getElementById('cepatJumlah').value = btn.getAttribute('data-amount');
+      updateCepatRingkasan();
+    });
+  });
+  document.getElementById('cepatPilihBelum')?.addEventListener('click', function() {
+    (lastStudents || []).forEach(function(st) { if (st.kurang > 0) cepatSelected.add(st.nama); });
+    renderCepatList();
+  });
+  document.getElementById('cepatBersihkan')?.addEventListener('click', function() {
+    cepatSelected.clear();
+    renderCepatList();
+  });
+  document.getElementById('cepatList')?.addEventListener('change', function(e) {
+    const cb = e.target.closest ? e.target.closest('.cepat-check') : null;
+    if (!cb) return;
+    if (cb.checked) cepatSelected.add(cb.getAttribute('data-nama'));
+    else cepatSelected.delete(cb.getAttribute('data-nama'));
+    updateCepatRingkasan();
+  });
 });
 
 async function deleteAllDuplicates() {
@@ -624,5 +652,83 @@ async function deleteAllDuplicates() {
     showMsg('duplikatMsg', error.message, false);
   } finally {
     setMutationBusy(false);
+  }
+}
+
+// ---- Catat Cepat: banyak siswa sekaligus ----
+const cepatSelected = new Set();
+
+function renderCepatList() {
+  const container = document.getElementById('cepatList');
+  if (!container) return;
+  const q = (document.getElementById('cepatCari')?.value || '').toLowerCase();
+  let html = '<div class="table-wrap"><table><thead><tr><th></th><th>Nama</th><th>Kurang</th></tr></thead><tbody>';
+  let shown = 0;
+  (lastStudents || []).forEach(function(st) {
+    if (q && st.nama.toLowerCase().indexOf(q) === -1) return;
+    shown++;
+    const checked = cepatSelected.has(st.nama) ? ' checked' : '';
+    html += '<tr><td><input type="checkbox" class="cepat-check" data-nama="' +
+      escapeHtml(st.nama) + '"' + checked + '></td><td>' + escapeHtml(st.nama) +
+      '</td><td>' + (st.kurang > 0 ? rupiah(st.kurang) : '<span class="status-pill pill-green">Lunas</span>') +
+      '</td></tr>';
+  });
+  html += '</tbody></table></div>';
+  container.innerHTML = shown ? html : '<p class="muted">Tidak ada siswa cocok.</p>';
+  updateCepatRingkasan();
+}
+
+function updateCepatRingkasan() {
+  const el = document.getElementById('cepatRingkasan');
+  if (!el) return;
+  const jumlah = Number(document.getElementById('cepatJumlah')?.value) || 0;
+  const n = cepatSelected.size;
+  el.textContent = n
+    ? n + ' siswa dipilih × ' + rupiah(jumlah) + ' = ' + rupiah(n * jumlah)
+    : 'Belum ada siswa dipilih.';
+}
+
+async function submitCepat() {
+  if (mutationInFlight) return;
+  const tanggal = document.getElementById('cepatTanggal').value;
+  const jumlah = Number(document.getElementById('cepatJumlah').value);
+  const keterangan = document.getElementById('cepatKet').value.trim();
+  const names = Array.from(cepatSelected);
+  if (!names.length) { showMsg('cepatMsg', 'Pilih minimal satu siswa dulu.', false); return; }
+  if (!tanggal || !Number.isInteger(jumlah) || jumlah <= 0) {
+    showMsg('cepatMsg', 'Tanggal dan jumlah rupiah bulat lebih dari 0 wajib diisi.', false);
+    return;
+  }
+  const confirmed = window.confirm(
+    'Simpan pembayaran ' + names.length + ' siswa × ' + rupiah(jumlah) +
+    ' = ' + rupiah(names.length * jumlah) + ' tanggal ' + tanggal + '?'
+  );
+  if (!confirmed) return;
+
+  setMutationBusy(true, 'submitCepatBtn');
+  const hasil = [];
+  let ok = 0;
+  try {
+    for (const nama of names) {
+      const fingerprint = JSON.stringify({ nama, tanggal, jumlah, keterangan });
+      const requestId = getOrCreateRequestId('cepat-' + nama, fingerprint);
+      try {
+        await apiPost('addPayment', { pin: PIN, nama, tanggal, jumlah, keterangan, requestId });
+        clearPendingRequest('cepat-' + nama);
+        cepatSelected.delete(nama);
+        ok++;
+        hasil.push('✓ ' + nama);
+      } catch (error) {
+        if (!shouldKeepPendingRequest(error)) clearPendingRequest('cepat-' + nama);
+        hasil.push('✗ ' + nama + ' — ' + error.message);
+      }
+      const out = document.getElementById('cepatHasil');
+      if (out) out.textContent = hasil.join('\n');
+    }
+    await refreshAfterSave('cepatMsg',
+      ok + ' dari ' + names.length + ' pembayaran berhasil dicatat.');
+  } finally {
+    setMutationBusy(false);
+    renderCepatList();
   }
 }

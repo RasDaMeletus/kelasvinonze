@@ -56,6 +56,7 @@
 
     <div class="tabs" id="tabBar">
       <button type="button" class="tab-btn active" data-tab="bayar">Catat Bayar</button>
+      <button type="button" class="tab-btn" data-tab="cepat">Catat Cepat</button>
       <button type="button" class="tab-btn" data-tab="keluar">Catat Keluar</button>
       <button type="button" class="tab-btn" data-tab="siswa">Status Siswa</button>
       <button type="button" class="tab-btn" data-tab="duplikat">Duplikat <span class="status-pill pill-red" id="dupBadge" style="display:none;"></span></button>
@@ -89,6 +90,43 @@
         <div class="table-wrap"><table><thead><tr><th>Nama</th><th>Tgl</th><th>Jumlah</th><th>Aksi</th></tr></thead>
           <tbody id="tablePembayaran"><tr><td colspan="4" class="muted">Memuat...</td></tr></tbody>
         </table></div>
+      </div>
+    </div>
+
+    <!-- TAB: CATAT CEPAT (banyak siswa sekaligus) -->
+    <div id="tab-cepat" class="tab-content" style="display:none;">
+      <div class="card">
+        <h2>Catat Cepat — Banyak Siswa Sekaligus</h2>
+        <p class="muted">Centang siswa yang bayar, atur jumlah per siswa, lalu simpan sekali. Cocok buat nyatet kas satu kelas habis nagih.</p>
+        <p class="msg" id="cepatMsg"></p>
+        <div class="row2">
+          <div>
+            <label>Tanggal Bayar</label>
+            <input type="date" id="cepatTanggal">
+          </div>
+          <div>
+            <label>Jumlah per Siswa (Rp)</label>
+            <input type="number" id="cepatJumlah" value="5000" min="1" step="1" inputmode="numeric">
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;">
+          <button type="button" class="btn-small cepat-preset" data-amount="5000">5rb · 1 minggu</button>
+          <button type="button" class="btn-small cepat-preset" data-amount="10000">10rb · 2 minggu</button>
+          <button type="button" class="btn-small cepat-preset" data-amount="15000">15rb · 3 minggu</button>
+          <button type="button" class="btn-small cepat-preset" data-amount="20000">20rb · 4 minggu</button>
+        </div>
+        <label>Keterangan (opsional, berlaku untuk semua)</label>
+        <input type="text" id="cepatKet" placeholder="mis. kas minggu ini">
+        <label>Cari Siswa</label>
+        <input type="text" id="cepatCari" placeholder="Ketik nama...">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;">
+          <button type="button" class="btn-small" id="cepatPilihBelum">Pilih yang Belum Lunas</button>
+          <button type="button" class="btn-small" id="cepatBersihkan">Bersihkan Pilihan</button>
+        </div>
+        <div id="cepatList"><p class="muted">Memuat...</p></div>
+        <p class="muted" id="cepatRingkasan">Belum ada siswa dipilih.</p>
+        <button type="button" id="submitCepatBtn">Simpan Semua</button>
+        <pre id="cepatHasil" style="white-space:pre-wrap;word-break:break-word;margin-top:14px;font-size:12px;line-height:1.55;"></pre>
       </div>
     </div>
 
